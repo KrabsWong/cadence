@@ -21,7 +21,7 @@ jobs:
       NSH_VERSION: v0.8.0
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Resolve release tag and version
         id: meta
@@ -94,7 +94,7 @@ jobs:
           ls -la dist
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Cadence ${{ steps.meta.outputs.tag }}
