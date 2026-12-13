@@ -1,0 +1,2532 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>如期 Cadence — 交互式设计原型</title>
+  <style>
+    /* =========================================================
+       Design System Tokens (Pake / Linear × Craft / Notion)
+       ========================================================= */
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Inter", "Helvetica Neue", sans-serif;
+      --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+
+      /* Typography Scale — Strictly >= 13px */
+      --text-xs: 13px;
+      --text-sm: 14px;
+      --text-base: 15px;
+      --text-md: 16px;
+      --text-lg: 19px;
+
+      --radius-window: 16px;
+      --radius-card: 12px;
+      --radius-control: 9px;
+      --radius-pill: 999px;
+
+      --transition: 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    /* Dark Mode — Warm Charcoal (Pake / Linear inspired) */
+    [data-theme="dark"] {
+      --stage-bg: #0c0d0f;
+      --stage-dot: rgba(255, 255, 255, 0.04);
+      --window-bg: #151618;
+      --window-border: rgba(255, 255, 255, 0.09);
+      --window-shadow: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.07);
+
+      --card-bg: #1d1e21;
+      --card-bg-hover: #232428;
+      --card-border: rgba(255, 255, 255, 0.065);
+      --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+      --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+
+      --well-bg: #111214;
+      --well-border: rgba(255, 255, 255, 0.075);
+
+      --seg-bg: #1f2024;
+      --seg-active-bg: #f4f4f5;
+      --seg-active-text: #141416;
+
+      --text-primary: #f3f4f6;
+      --text-secondary: #a1a1aa;
+      --text-tertiary: #73757d;
+
+      --divider: rgba(255, 255, 255, 0.065);
+
+      --accent: #4e9f7e;
+      --accent-soft: rgba(78, 159, 126, 0.14);
+      --accent-text: #72c4a1;
+
+      --info-soft: rgba(125, 165, 224, 0.14);
+      --info-text: #93b8f0;
+
+      --warn-soft: rgba(217, 165, 92, 0.14);
+      --warn-text: #e4b876;
+
+      --btn-primary-bg: #f3f4f6;
+      --btn-primary-text: #141517;
+      --btn-primary-hover: #ffffff;
+
+      --btn-secondary-bg: #26272b;
+      --btn-secondary-text: #e4e4e7;
+      --btn-secondary-hover: #2f3036;
+
+      --toggle-off: #32343a;
+      --toggle-on: #4e9f7e;
+
+      --icon-bg-amber: rgba(224, 169, 92, 0.13);
+      --icon-fg-amber: #e2b068;
+      --icon-bg-sage: rgba(78, 159, 126, 0.14);
+      --icon-fg-sage: #6ec29e;
+      --icon-bg-slate: rgba(148, 163, 184, 0.13);
+      --icon-fg-slate: #a8b5c7;
+    }
+
+    /* Light Mode — Warm Editorial Alabaster (Craft / Notion inspired) */
+    [data-theme="light"] {
+      --stage-bg: #eae8e3;
+      --stage-dot: rgba(28, 25, 23, 0.05);
+      --window-bg: #f7f6f3;
+      --window-border: rgba(28, 25, 23, 0.09);
+      --window-shadow: 0 24px 64px rgba(28, 25, 23, 0.12), 0 0 0 1px rgba(28, 25, 23, 0.06);
+
+      --card-bg: #ffffff;
+      --card-bg-hover: #fcfcfb;
+      --card-border: rgba(28, 25, 23, 0.075);
+      --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+      --card-shadow: 0 1px 3px rgba(28, 25, 23, 0.04);
+
+      --well-bg: #f1efe9;
+      --well-border: rgba(28, 25, 23, 0.08);
+
+      --seg-bg: #eceae4;
+      --seg-active-bg: #1c1917;
+      --seg-active-text: #ffffff;
+
+      --text-primary: #1c1917;
+      --text-secondary: #57534e;
+      --text-tertiary: #8a847c;
+
+      --divider: rgba(28, 25, 23, 0.07);
+
+      --accent: #3d8b6c;
+      --accent-soft: rgba(61, 139, 108, 0.11);
+      --accent-text: #2e7156;
+
+      --info-soft: rgba(72, 118, 186, 0.1);
+      --info-text: #3a64a3;
+
+      --warn-soft: rgba(186, 128, 46, 0.11);
+      --warn-text: #9a6620;
+
+      --btn-primary-bg: #1c1917;
+      --btn-primary-text: #ffffff;
+      --btn-primary-hover: #312d2a;
+
+      --btn-secondary-bg: #eceae4;
+      --btn-secondary-text: #292524;
+      --btn-secondary-hover: #e2dfd8;
+
+      --toggle-off: #d6d3cd;
+      --toggle-on: #3d8b6c;
+
+      --icon-bg-amber: rgba(196, 138, 52, 0.12);
+      --icon-fg-amber: #a8701f;
+      --icon-bg-sage: rgba(61, 139, 108, 0.12);
+      --icon-fg-sage: #2e7156;
+      --icon-bg-slate: rgba(100, 116, 139, 0.11);
+      --icon-fg-slate: #4d5d73;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background-color: var(--stage-bg);
+      background-image: radial-gradient(var(--stage-dot) 1px, transparent 1px);
+      background-size: 20px 20px;
+      color: var(--text-primary);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 24px 16px 48px;
+      transition: background-color var(--transition), color var(--transition);
+    }
+
+    /* =========================================================
+       Floating Prototype Stage Toolbar (External to the App)
+       ========================================================= */
+    .stage-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      margin-bottom: 22px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      box-shadow: var(--card-shadow);
+      font-size: 13px;
+    }
+
+    .stage-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .stage-sep {
+      width: 1px;
+      height: 16px;
+      background: var(--divider);
+      margin: 0 4px;
+    }
+
+    .stage-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 5px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all var(--transition);
+    }
+
+    .stage-btn:hover {
+      color: var(--text-primary);
+    }
+
+    .stage-btn.active {
+      background: var(--seg-active-bg);
+      color: var(--seg-active-text);
+    }
+
+    /* =========================================================
+       macOS Compact Window Frame (Pake-style unified borderless)
+       ========================================================= */
+    .mac-window {
+      width: 100%;
+      max-width: 528px;
+      height: 740px;
+      background: var(--window-bg);
+      border-radius: var(--radius-window);
+      box-shadow: var(--window-shadow);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+      transition: background-color var(--transition), box-shadow var(--transition);
+    }
+
+    /* Top Traffic Lights Row — Seamless with window canvas */
+    .window-chrome {
+      padding: 15px 20px 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+
+    .traffic-lights {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .tl {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+    }
+    .tl-red { background: #ff5f57; }
+    .tl-yellow { background: #febc2e; }
+    .tl-green { background: #28c840; }
+
+    .engine-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--text-tertiary);
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+
+    /* App Header (Brand + Segmented Nav) */
+    .app-header {
+      padding: 8px 22px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .brand-block h1 {
+      font-size: var(--text-lg);
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      color: var(--text-primary);
+    }
+
+    .brand-block p {
+      font-size: var(--text-xs);
+      color: var(--text-tertiary);
+      margin-top: 2px;
+    }
+
+    .seg-control {
+      display: inline-flex;
+      align-items: center;
+      background: var(--seg-bg);
+      padding: 3px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--card-border);
+      flex-shrink: 0;
+    }
+
+    .seg-item {
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      font-weight: 500;
+      padding: 6px 14px;
+      border-radius: var(--radius-pill);
+      cursor: pointer;
+      transition: all var(--transition);
+      white-space: nowrap;
+    }
+
+    .seg-item:hover {
+      color: var(--text-primary);
+    }
+
+    .seg-item.active {
+      background: var(--seg-active-bg);
+      color: var(--seg-active-text);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+    }
+
+    /* Scrollable View Body */
+    .view-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 4px 22px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .view-body::-webkit-scrollbar {
+      width: 6px;
+    }
+    .view-body::-webkit-scrollbar-thumb {
+      background: var(--divider);
+      border-radius: 999px;
+    }
+
+    /* Section Label */
+    .section-label {
+      font-size: var(--text-xs);
+      font-weight: 500;
+      color: var(--text-tertiary);
+      margin: 6px 2px -6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* =========================================================
+       Cards & Interactive Rows
+       ========================================================= */
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      box-shadow: var(--card-shadow), var(--card-highlight);
+      border-radius: var(--radius-card);
+      transition: background-color var(--transition), border-color var(--transition), transform var(--transition);
+    }
+
+    .task-card {
+      padding: 16px 18px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      cursor: pointer;
+    }
+
+    .task-card:hover {
+      background: var(--card-bg-hover);
+    }
+
+    .task-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .task-icon.amber { background: var(--icon-bg-amber); color: var(--icon-fg-amber); }
+    .task-icon.sage  { background: var(--icon-bg-sage);  color: var(--icon-fg-sage); }
+    .task-icon.slate { background: var(--icon-bg-slate); color: var(--icon-fg-slate); }
+
+    .task-main {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .task-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .task-title {
+      font-size: var(--text-md);
+      font-weight: 550;
+      color: var(--text-primary);
+      line-height: 1.35;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .task-meta {
+      margin-top: 5px;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: var(--text-xs);
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .meta-dot {
+      width: 3px;
+      height: 3px;
+      border-radius: 50%;
+      background: var(--text-tertiary);
+    }
+
+    .badge-soft {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: var(--text-xs);
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-weight: 500;
+    }
+
+    .badge-soft.done { background: var(--accent-soft); color: var(--accent-text); }
+    .badge-soft.wait { background: var(--info-soft); color: var(--info-text); }
+    .badge-soft.paused { background: var(--well-bg); color: var(--text-tertiary); }
+
+    .task-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .chevron {
+      color: var(--text-tertiary);
+      display: flex;
+      align-items: center;
+    }
+
+    /* Refined Switch (Pake muted sage) */
+    .switch {
+      width: 38px;
+      height: 22px;
+      border-radius: 999px;
+      background: var(--toggle-off);
+      position: relative;
+      border: none;
+      cursor: pointer;
+      transition: background-color var(--transition);
+      flex-shrink: 0;
+    }
+
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+      transition: transform var(--transition);
+    }
+
+    .switch.on {
+      background: var(--toggle-on);
+    }
+
+    .switch.on::after {
+      transform: translateX(16px);
+    }
+
+    /* Quick Create Quiet CTA Card at Bottom of Task List */
+    .quick-create-card {
+      margin-top: 2px;
+      padding: 15px 18px;
+      border-radius: var(--radius-card);
+      border: 1px dashed var(--card-border);
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      cursor: pointer;
+      transition: all var(--transition);
+    }
+
+    .quick-create-card:hover {
+      background: var(--card-bg);
+      color: var(--text-primary);
+      border-style: solid;
+    }
+
+    /* =========================================================
+       Buttons
+       ========================================================= */
+    .btn {
+      border: none;
+      font-family: var(--font-sans);
+      font-size: var(--text-sm);
+      font-weight: 550;
+      padding: 9px 16px;
+      border-radius: var(--radius-pill);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: all var(--transition);
+      white-space: nowrap;
+    }
+
+    .btn-primary {
+      background: var(--btn-primary-bg);
+      color: var(--btn-primary-text);
+    }
+    .btn-primary:hover {
+      background: var(--btn-primary-hover);
+    }
+
+    .btn-secondary {
+      background: var(--btn-secondary-bg);
+      color: var(--btn-secondary-text);
+    }
+    .btn-secondary:hover {
+      background: var(--btn-secondary-hover);
+    }
+
+    .btn-sm {
+      padding: 6px 13px;
+      font-size: var(--text-xs);
+    }
+
+    /* =========================================================
+       Task Detail / Execution Result View (Table & Report)
+       ========================================================= */
+    .detail-topbar {
+      padding: 4px 22px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .detail-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .back-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 999px;
+      border: 1px solid var(--card-border);
+      background: var(--card-bg);
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: all var(--transition);
+    }
+
+    .back-btn:hover {
+      color: var(--text-primary);
+      background: var(--card-bg-hover);
+    }
+
+    .detail-heading {
+      font-size: 17px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* =========================================================
+       History Stepper & Vertical Popover (Scalable for 100+ runs)
+       ========================================================= */
+    .history-bar {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .history-trigger {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: var(--radius-card);
+      border: 1px solid var(--card-border);
+      background: var(--card-bg);
+      box-shadow: var(--card-shadow), var(--card-highlight);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: var(--text-sm);
+      cursor: pointer;
+      transition: background-color var(--transition), border-color var(--transition);
+    }
+
+    .history-trigger:hover {
+      background: var(--card-bg-hover);
+    }
+
+    .history-trigger-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .history-trigger-label {
+      font-weight: 550;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .history-trigger-count {
+      font-size: var(--text-xs);
+      color: var(--text-tertiary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .history-stepper {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .step-btn {
+      width: 36px;
+      height: 38px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--card-border);
+      background: var(--card-bg);
+      box-shadow: var(--card-shadow), var(--card-highlight);
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all var(--transition);
+    }
+
+    .step-btn:hover:not(:disabled) {
+      color: var(--text-primary);
+      background: var(--card-bg-hover);
+    }
+
+    .step-btn:disabled {
+      opacity: 0.35;
+      cursor: not-allowed;
+    }
+
+    .history-popover {
+      position: absolute;
+      top: calc(100% + 8px);
+      left: 0;
+      right: 0;
+      z-index: 30;
+      background: var(--card-bg);
+      border: 1px solid var(--window-border);
+      border-radius: var(--radius-card);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.36);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .history-popover-head {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--divider);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: var(--text-xs);
+      color: var(--text-tertiary);
+    }
+
+    .history-filter-pills {
+      display: flex;
+      gap: 4px;
+    }
+
+    .history-filter-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-tertiary);
+      font-family: var(--font-sans);
+      font-size: var(--text-xs);
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      cursor: pointer;
+      transition: all var(--transition);
+    }
+
+    .history-filter-btn.active {
+      background: var(--well-bg);
+      color: var(--text-primary);
+      font-weight: 550;
+    }
+
+    .history-list {
+      max-height: 296px;
+      overflow-y: auto;
+      padding: 6px;
+    }
+
+    .history-list::-webkit-scrollbar {
+      width: 6px;
+    }
+    .history-list::-webkit-scrollbar-thumb {
+      background: var(--divider);
+      border-radius: 999px;
+    }
+
+    .history-row {
+      width: 100%;
+      border: none;
+      background: transparent;
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-family: var(--font-sans);
+      text-align: left;
+      cursor: pointer;
+      transition: background-color var(--transition);
+    }
+
+    .history-row:hover {
+      background: var(--well-bg);
+    }
+
+    .history-row.active {
+      background: var(--accent-soft);
+    }
+
+    .history-row-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .run-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .run-dot.ok { background: var(--accent); }
+    .run-dot.fail { background: #d97777; }
+
+    .history-row-time {
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .history-row-tag {
+      font-size: 13px;
+      color: var(--text-tertiary);
+      padding: 1px 7px;
+      border-radius: 5px;
+      background: var(--well-bg);
+    }
+
+    .history-row-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: var(--text-xs);
+      color: var(--text-tertiary);
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .result-card {
+      padding: 18px 20px;
+    }
+
+    .result-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--divider);
+      margin-bottom: 16px;
+      font-size: var(--text-xs);
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .result-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--accent-text);
+      font-weight: 550;
+    }
+
+    /* Native Editorial Table */
+    .data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--text-sm);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .data-table th {
+      text-align: left;
+      font-size: var(--text-xs);
+      font-weight: 550;
+      color: var(--text-tertiary);
+      padding: 0 8px 10px 0;
+      border-bottom: 1px solid var(--divider);
+    }
+
+    .data-table th.num,
+    .data-table td.num {
+      text-align: right;
+      padding-right: 0;
+      padding-left: 8px;
+    }
+
+    .data-table td {
+      padding: 12px 8px 12px 0;
+      border-bottom: 1px solid var(--divider);
+      color: var(--text-primary);
+    }
+
+    .data-table tr:last-child td {
+      border-bottom: none;
+    }
+
+    .result-note {
+      margin-top: 14px;
+      padding: 11px 14px;
+      border-radius: var(--radius-control);
+      background: var(--well-bg);
+      font-size: var(--text-xs);
+      line-height: 1.6;
+      color: var(--text-secondary);
+    }
+
+    /* Editorial Report View (Craft/Notion warmth) */
+    .report-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    .kpi-box {
+      background: var(--well-bg);
+      border: 1px solid var(--well-border);
+      border-radius: var(--radius-control);
+      padding: 11px 12px;
+    }
+
+    .kpi-label {
+      font-size: var(--text-xs);
+      color: var(--text-tertiary);
+    }
+
+    .kpi-val {
+      margin-top: 4px;
+      font-size: var(--text-md);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kpi-val.up { color: var(--accent-text); }
+    .kpi-val.down { color: #d97777; }
+
+    .report-section {
+      margin-top: 14px;
+    }
+
+    .report-section h4 {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--text-primary);
+      margin-bottom: 6px;
+    }
+
+    .report-section p {
+      font-size: var(--text-sm);
+      line-height: 1.65;
+      color: var(--text-secondary);
+    }
+
+    /* Grouped Setting / Trigger Rows */
+    .group-card {
+      overflow: hidden;
+    }
+
+    .group-row {
+      padding: 14px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      border-bottom: 1px solid var(--divider);
+    }
+
+    .group-row:last-child {
+      border-bottom: none;
+    }
+
+    .row-info {
+      min-width: 0;
+    }
+
+    .row-title {
+      font-size: var(--text-sm);
+      font-weight: 500;
+      color: var(--text-primary);
+      line-height: 1.4;
+    }
+
+    .row-desc {
+      margin-top: 3px;
+      font-size: var(--text-xs);
+      color: var(--text-tertiary);
+      line-height: 1.45;
+    }
+
+    .row-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Native-feel Select */
+    .select-control {
+      appearance: none;
+      background: var(--well-bg);
+      border: 1px solid var(--well-border);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: var(--text-xs);
+      font-weight: 500;
+      padding: 7px 28px 7px 12px;
+      border-radius: var(--radius-control);
+      cursor: pointer;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a847c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 9px center;
+    }
+
+    .icon-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: var(--radius-control);
+      border: 1px solid var(--well-border);
+      background: var(--well-bg);
+      color: var(--text-secondary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all var(--transition);
+    }
+
+    .icon-btn:hover {
+      color: var(--text-primary);
+    }
+
+    /* =========================================================
+       AI Natural Language Creation Flow (Editorial, Clean)
+       ========================================================= */
+    .composer-card {
+      padding: 16px 18px;
+    }
+
+    .composer-input {
+      width: 100%;
+      border: none;
+      outline: none;
+      resize: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: var(--text-base);
+      line-height: 1.6;
+      min-height: 76px;
+    }
+
+    .composer-input::placeholder {
+      color: var(--text-tertiary);
+    }
+
+    .composer-footer {
+      margin-top: 10px;
+      padding-top: 12px;
+      border-top: 1px solid var(--divider);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .sample-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .sample-chip {
+      border: 1px solid var(--card-border);
+      background: var(--card-bg);
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: var(--text-xs);
+      padding: 6px 12px;
+      border-radius: var(--radius-pill);
+      cursor: pointer;
+      transition: all var(--transition);
+    }
+
+    .sample-chip:hover {
+      color: var(--text-primary);
+      background: var(--card-bg-hover);
+    }
+
+    .intent-card {
+      padding: 18px 20px;
+    }
+
+    .intent-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--divider);
+      margin-bottom: 14px;
+    }
+
+    .intent-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .intent-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .intent-row {
+      display: grid;
+      grid-template-columns: 82px 1fr;
+      gap: 12px;
+      align-items: baseline;
+      font-size: var(--text-sm);
+    }
+
+    .intent-key {
+      color: var(--text-tertiary);
+      font-size: var(--text-xs);
+    }
+
+    .intent-val {
+      color: var(--text-primary);
+      line-height: 1.5;
+      font-weight: 500;
+    }
+
+    .refine-bar {
+      margin-top: 16px;
+      padding: 6px 6px 6px 14px;
+      background: var(--well-bg);
+      border: 1px solid var(--well-border);
+      border-radius: var(--radius-pill);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .refine-input {
+      flex: 1;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: var(--text-sm);
+    }
+
+    .refine-input::placeholder {
+      color: var(--text-tertiary);
+    }
+
+    .confirm-actions {
+      margin-top: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+
+    /* =========================================================
+       Startup Preflight Blocking View
+       ========================================================= */
+    .preflight-wrap {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 28px 32px 48px;
+    }
+
+    .preflight-icon {
+      width: 56px;
+      height: 56px;
+      border-radius: 16px;
+      background: var(--warn-soft);
+      color: var(--warn-text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 18px;
+    }
+
+    .preflight-wrap h2 {
+      font-size: 19px;
+      font-weight: 600;
+      margin-bottom: 10px;
+    }
+
+    .preflight-wrap p {
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+      line-height: 1.65;
+      max-width: 380px;
+      margin-bottom: 22px;
+    }
+
+    .preflight-steps {
+      width: 100%;
+      text-align: left;
+      padding: 16px 18px;
+      margin-bottom: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: var(--text-sm);
+      color: var(--text-secondary);
+    }
+
+    .preflight-step {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      line-height: 1.5;
+    }
+
+    .step-num {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: var(--well-bg);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    /* =========================================================
+       Terminal TUI Window (nsh --target tui · Ratatui)
+       ========================================================= */
+    .tui-window {
+      width: 100%;
+      max-width: 820px;
+      height: 560px;
+      background: #131417;
+      border-radius: 14px;
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.09);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      font-family: var(--font-mono);
+      color: #e4e4e7;
+    }
+
+    .tui-chrome {
+      padding: 12px 16px;
+      background: #1b1c20;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      color: #8a8d96;
+    }
+
+    .tui-body {
+      flex: 1;
+      padding: 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      font-size: 14px;
+      line-height: 1.55;
+    }
+
+    .tui-box {
+      border: 1px solid #2e3139;
+      border-radius: 4px;
+      padding: 10px 14px;
+    }
+
+    .tui-header-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .tui-split {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 38% 1fr;
+      gap: 12px;
+      min-height: 0;
+    }
+
+    .tui-pane {
+      border: 1px solid #2e3139;
+      border-radius: 4px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+    }
+
+    .tui-pane-title {
+      font-size: 13px;
+      color: #8a8d96;
+      margin-bottom: 10px;
+    }
+
+    .tui-item {
+      padding: 8px 10px;
+      border-radius: 4px;
+      cursor: pointer;
+      margin-bottom: 4px;
+    }
+
+    .tui-item.active {
+      background: rgba(78, 159, 126, 0.16);
+      color: #ffffff;
+    }
+
+    .tui-item-sub {
+      font-size: 13px;
+      color: #8a8d96;
+      margin-top: 2px;
+    }
+
+    .tui-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+      margin: 6px 0 12px;
+    }
+
+    .tui-table th,
+    .tui-table td {
+      border: 1px solid #353842;
+      padding: 7px 10px;
+      text-align: left;
+    }
+
+    .tui-table th {
+      color: #a1a1aa;
+      background: rgba(255, 255, 255, 0.03);
+    }
+
+    .tui-footer {
+      border: 1px solid #2e3139;
+      border-radius: 4px;
+      padding: 8px 14px;
+      font-size: 13px;
+      color: #8a8d96;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .tui-key {
+      color: #72c4a1;
+      font-weight: 600;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(16px);
+      background: var(--seg-active-bg);
+      color: var(--seg-active-text);
+      padding: 9px 16px;
+      border-radius: 999px;
+      font-size: 13.5px;
+      font-weight: 500;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 200ms ease;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+      z-index: 100;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+
+  <!-- External Prototype Switcher Bar (Not part of the actual app) -->
+  <div class="stage-bar" role="toolbar" aria-label="Prototype Controls">
+    <div class="stage-group">
+      <button class="stage-btn active" data-mode="gui" onclick="setSurface('gui')">桌面 GUI</button>
+      <button class="stage-btn" data-mode="tui" onclick="setSurface('tui')">终端 TUI</button>
+      <button class="stage-btn" data-mode="preflight" onclick="setSurface('preflight')">启动强校验拦截页</button>
+    </div>
+    <div class="stage-sep"></div>
+    <div class="stage-group">
+      <button class="stage-btn active" data-theme-btn="dark" onclick="setTheme('dark')">深色</button>
+      <button class="stage-btn" data-theme-btn="light" onclick="setTheme('light')">浅色</button>
+    </div>
+    <div class="stage-sep"></div>
+    <div class="stage-group">
+      <button class="stage-btn active" data-lang-btn="zh" onclick="setLang('zh')">简体中文</button>
+      <button class="stage-btn" data-lang-btn="en" onclick="setLang('en')">English</button>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       1. DESKTOP GUI WINDOW (Compact Pake/Linear × Craft)
+       ========================================================= -->
+  <main id="gui-window" class="mac-window">
+    <div class="window-chrome">
+      <div class="traffic-lights">
+        <span class="tl tl-red"></span>
+        <span class="tl tl-yellow"></span>
+        <span class="tl tl-green"></span>
+      </div>
+      <div class="engine-pill" id="engine-status-pill">
+        <span class="status-dot"></span>
+        <span data-i18n="engineReady">OpenCode 已就绪</span>
+      </div>
+    </div>
+
+    <!-- Main App Header (Hidden on Detail or Preflight) -->
+    <header class="app-header" id="main-header">
+      <div class="brand-block">
+        <h1 data-i18n="appName">如期</h1>
+        <p data-i18n="appSubtitle">用自然语言安排你的自动事务</p>
+      </div>
+      <nav class="seg-control">
+        <button class="seg-item active" data-tab="tasks" onclick="switchTab('tasks')" data-i18n="tabTasks">任务</button>
+        <button class="seg-item" data-tab="create" onclick="switchTab('create')" data-i18n="tabCreate">新建</button>
+        <button class="seg-item" data-tab="settings" onclick="switchTab('settings')" data-i18n="tabSettings">设置</button>
+      </nav>
+    </header>
+
+    <!-- Detail Sub-Header -->
+    <header class="detail-topbar hidden" id="detail-header">
+      <div class="detail-title-wrap">
+        <button class="back-btn" onclick="closeDetail()" aria-label="Back">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+        <div class="detail-heading" id="detail-title"></div>
+      </div>
+      <button class="btn btn-primary btn-sm" id="run-now-btn" onclick="triggerRunNow()">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        <span data-i18n="runNow">立即运行</span>
+      </button>
+    </header>
+
+    <!-- VIEW 1: TASK LIST -->
+    <section id="view-tasks" class="view-body">
+      <div class="section-label">
+        <span data-i18n="activeTasksLabel">已安排的任务</span>
+        <span id="task-count-label">3 项</span>
+      </div>
+      <div id="task-list-container" style="display:flex;flex-direction:column;gap:12px;"></div>
+      <button class="quick-create-card" onclick="switchTab('create')">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+        <span data-i18n="quickCreateCta">用一句话创建新任务</span>
+      </button>
+    </section>
+
+    <!-- VIEW 2: AI NATURAL LANGUAGE CREATE -->
+    <section id="view-create" class="view-body hidden">
+      <div class="section-label" data-i18n="describeLabel">告诉如期你想自动完成什么</div>
+
+      <div class="card composer-card">
+        <textarea id="nl-input" class="composer-input" placeholder="例如：每天早上 10 点，帮我查一下深圳和杭州最新的油价，做成表格展示…"></textarea>
+        <div class="composer-footer">
+          <span style="font-size:13px;color:var(--text-tertiary);" data-i18n="nlHint">无需填写复杂规则</span>
+          <button class="btn btn-primary btn-sm" onclick="analyzeIntent()">
+            <span data-i18n="analyzeBtn">理解任务意图</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sample-chips" id="sample-chips">
+        <button class="sample-chip" onclick="fillSample('oil')" data-i18n="sampleOil">每天 10 点查深圳/杭州油价</button>
+        <button class="sample-chip" onclick="fillSample('stock')" data-i18n="sampleStock">工作日 9:30 美股早报分析</button>
+        <button class="sample-chip" onclick="fillSample('repo')" data-i18n="sampleRepo">每天 9 点同步工作目录</button>
+      </div>
+
+      <!-- AI Confirmation Card -->
+      <div class="card intent-card" id="intent-card">
+        <div class="intent-header">
+          <div class="intent-badge">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent-text)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
+            <span data-i18n="intentTitle">请确认以下任务理解</span>
+          </div>
+          <span class="badge-soft done" id="intent-round-badge">第 1 轮理解</span>
+        </div>
+
+        <div class="intent-grid">
+          <div class="intent-row">
+            <span class="intent-key" data-i18n="fieldTitle">任务名称</span>
+            <span class="intent-val" id="draft-title">深圳与杭州每日油价查询</span>
+          </div>
+          <div class="intent-row">
+            <span class="intent-key" data-i18n="fieldTime">执行时间</span>
+            <span class="intent-val" id="draft-time" style="font-variant-numeric:tabular-nums;">每天 上午 10:00</span>
+          </div>
+          <div class="intent-row">
+            <span class="intent-key" data-i18n="fieldContent">执行内容</span>
+            <span class="intent-val" id="draft-content">获取深圳、杭州两地当日最新油价，按油品标号逐行整理</span>
+          </div>
+          <div class="intent-row">
+            <span class="intent-key" data-i18n="fieldFormat">展示形式</span>
+            <span class="intent-val" id="draft-format">清晰数据表格（标号 / 深圳 / 杭州）</span>
+          </div>
+        </div>
+
+        <div class="refine-bar">
+          <input id="refine-input" class="refine-input" type="text" placeholder="有偏差？直接补充，如「改成工作日 9 点」或「加上北京」" />
+          <button class="btn btn-secondary btn-sm" onclick="refineIntent()" data-i18n="refineBtn">补充调整</button>
+        </div>
+
+        <div class="confirm-actions">
+          <button class="btn btn-primary" onclick="confirmCreateTask()" data-i18n="confirmCreateBtn">确认无误，创建任务</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: TASK EXECUTION RESULT & HISTORY -->
+    <section id="view-detail" class="view-body hidden">
+      <div class="history-bar" id="history-bar">
+        <button class="history-trigger" id="history-trigger-btn" onclick="toggleHistoryPopover(event)">
+          <span class="history-trigger-left">
+            <span class="run-dot ok" id="history-trigger-dot"></span>
+            <span class="history-trigger-label" id="history-trigger-label"></span>
+            <span class="history-trigger-count" id="history-trigger-count"></span>
+          </span>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--text-tertiary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="history-stepper">
+          <button class="step-btn" id="history-newer-btn" onclick="stepHistory(-1)" title="较新一次">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <button class="step-btn" id="history-older-btn" onclick="stepHistory(1)" title="较早一次">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+        </div>
+
+        <!-- Expandable Vertical History List -->
+        <div class="history-popover hidden" id="history-popover" onclick="event.stopPropagation()">
+          <div class="history-popover-head">
+            <span id="history-popover-summary"></span>
+            <div class="history-filter-pills">
+              <button class="history-filter-btn active" data-hfilter="all" onclick="setHistoryFilter('all')" data-i18n="filterAll">全部</button>
+              <button class="history-filter-btn" data-hfilter="fail" onclick="setHistoryFilter('fail')" data-i18n="filterFail">仅异常</button>
+            </div>
+          </div>
+          <div class="history-list" id="history-list"></div>
+        </div>
+      </div>
+
+      <div class="card result-card" id="result-content"></div>
+
+      <div class="section-label" data-i18n="externalTriggerLabel">外部快捷触发</div>
+      <div class="card group-card">
+        <div class="group-row">
+          <div class="row-info">
+            <div class="row-title" data-i18n="triggerLinkTitle">通过快捷链接远程触发</div>
+            <div class="row-desc" data-i18n="triggerLinkDesc">可在快捷指令或其他工具中调用，仅应用运行时生效</div>
+          </div>
+          <div class="row-right">
+            <button class="btn btn-secondary btn-sm" onclick="copyTriggerLink()" data-i18n="copyLink">复制链接</button>
+            <button class="switch on" id="detail-webhook-switch" onclick="this.classList.toggle('on')"></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 4: SETTINGS -->
+    <section id="view-settings" class="view-body hidden">
+      <div class="section-label" data-i18n="secGeneral">常规与外观</div>
+      <div class="card group-card">
+        <div class="group-row">
+          <div class="row-info">
+            <div class="row-title" data-i18n="setLang">界面语言</div>
+          </div>
+          <div class="row-right">
+            <select id="setting-lang-select" class="select-control" onchange="setLang(this.value)">
+              <option value="zh">简体中文</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+        </div>
+        <div class="group-row">
+          <div class="row-info">
+            <div class="row-title" data-i18n="setTheme">外观模式</div>
+          </div>
+          <div class="row-right">
+            <div class="seg-control">
+              <button class="seg-item" style="padding:4px 11px;font-size:13px;" data-theme-seg="light" onclick="setTheme('light')" data-i18n="themeLight">浅色</button>
+              <button class="seg-item active" style="padding:4px 11px;font-size:13px;" data-theme-seg="dark" onclick="setTheme('dark')" data-i18n="themeDark">深色</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-label" data-i18n="secEngine">智能引擎 (OpenCode)</div>
+      <div class="card group-card">
+        <div class="group-row">
+          <div class="row-info">
+            <div class="row-title" data-i18n="setStatus">运行状态</div>
+            <div class="row-desc" data-i18n="setStatusDesc">已检测到本机安装的 OpenCode</div>
+          </div>
+          <div class="row-right">
+            <span class="badge-soft done" data-i18n="readyBadge">已就绪</span>
+          </div>
+        </div>
+        <div class="group-row">
+          <div class="row-info">
+            <div class="row-title" data-i18n="setModel">默认模型</div>
+            <div class="row-desc" data-i18n="setModelDesc">自动读取你本地配置的可用模型</div>
+          </div>
+          <div class="row-right">
+            <select class="select-control" onchange="showToast(t('modelSaved'))">
+              <option>Claude Sonnet 4</option>
+              <option>GPT-5</option>
+              <option>Gemini 2.5 Pro</option>
+            </select>
+            <button class="icon-btn" title="刷新模型列表" onclick="showToast(t('modelsRefreshed'))">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="group-row">
+          <div class="row-info">
+            <div class="row-title" data-i18n="setBrowser">本地浏览器增强</div>
+            <div class="row-desc" data-i18n="setBrowserDesc">已检测到 Ego Lite，深度分析任务可自动使用</div>
+          </div>
+          <div class="row-right">
+            <button class="switch on" onclick="this.classList.toggle('on')"></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-label" data-i18n="secRuntime">运行方式</div>
+      <div class="card group-card">
+        <div class="group-row">
+          <div class="row-info">
+            <div class="row-title" data-i18n="setMenuBar">关闭窗口时留在顶部菜单栏</div>
+            <div class="row-desc" data-i18n="setMenuBarDesc">保持定时任务在后台安静运行，退出应用后停止</div>
+          </div>
+          <div class="row-right">
+            <button class="switch on" onclick="this.classList.toggle('on')"></button>
+          </div>
+        </div>
+        <div class="group-row">
+          <div class="row-info">
+            <div class="row-title" data-i18n="setExternal">允许外部快捷链接触发</div>
+          </div>
+          <div class="row-right">
+            <button class="switch on" onclick="this.classList.toggle('on')"></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 5: STARTUP PREFLIGHT BLOCKING SCREEN -->
+    <section id="view-preflight" class="preflight-wrap hidden">
+      <div class="preflight-icon">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+      </div>
+      <h2 data-i18n="preflightTitle">需要先安装 OpenCode 才能开始</h2>
+      <p data-i18n="preflightDesc">如期依赖你电脑本地的 OpenCode 来理解自然语言并自动执行任务。当前未检测到它，请完成安装后再重新检测。</p>
+      <div class="card preflight-steps">
+        <div class="preflight-step">
+          <span class="step-num">1</span>
+          <span data-i18n="preflightStep1">前往 OpenCode 官网或通过 Homebrew 完成本地安装</span>
+        </div>
+        <div class="preflight-step">
+          <span class="step-num">2</span>
+          <span data-i18n="preflightStep2">在 OpenCode 中配置至少一个你常用的智能模型</span>
+        </div>
+        <div class="preflight-step">
+          <span class="step-num">3</span>
+          <span data-i18n="preflightStep3">回到这里点击「重新检测」，即可立即进入主界面</span>
+        </div>
+      </div>
+      <button class="btn btn-primary" onclick="recheckEnv()" data-i18n="recheckBtn">重新检测环境</button>
+    </section>
+  </main>
+
+  <!-- =========================================================
+       2. TERMINAL TUI WINDOW (nsh run --target tui)
+       ========================================================= -->
+  <section id="tui-window" class="tui-window hidden">
+    <div class="tui-chrome">
+      <div class="traffic-lights">
+        <span class="tl tl-red"></span>
+        <span class="tl tl-yellow"></span>
+        <span class="tl tl-green"></span>
+      </div>
+      <span>nsh run --target tui</span>
+      <span style="width:48px;"></span>
+    </div>
+    <div class="tui-body">
+      <div class="tui-box tui-header-box">
+        <span><strong style="color:#ffffff;">如期 Cadence</strong></span>
+        <span>
+          <span style="color:#72c4a1;font-weight:600;">[1] 任务</span> &nbsp;
+          <span style="color:#8a8d96;">[2] 新建</span> &nbsp;
+          <span style="color:#8a8d96;">[3] 设置</span> &nbsp;&nbsp;
+          <span style="color:#72c4a1;">● OpenCode 就绪</span>
+        </span>
+      </div>
+
+      <div class="tui-split">
+        <div class="tui-pane">
+          <div class="tui-pane-title">任务列表 (↑↓ 切换)</div>
+          <div id="tui-task-list"></div>
+        </div>
+        <div class="tui-pane">
+          <div class="tui-pane-title" id="tui-result-title">最新执行结果</div>
+          <div id="tui-result-body"></div>
+        </div>
+      </div>
+
+      <div class="tui-footer">
+        <span><span class="tui-key">↑↓</span> 切换任务</span>
+        <span><span class="tui-key">Space</span> 启停</span>
+        <span><span class="tui-key">R</span> 立即运行</span>
+        <span><span class="tui-key">N</span> 自然语言新建</span>
+        <span><span class="tui-key">Q</span> 退出</span>
+      </div>
+    </div>
+  </section>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    /* =========================================================
+       i18n Dictionary (Zero Developer Jargon)
+       ========================================================= */
+    const I18N = {
+      zh: {
+        appName: "如期",
+        appSubtitle: "用自然语言安排你的自动事务",
+        engineReady: "OpenCode 已就绪",
+        tabTasks: "任务",
+        tabCreate: "新建",
+        tabSettings: "设置",
+        activeTasksLabel: "已安排的任务",
+        quickCreateCta: "用一句话创建新任务",
+        runNow: "立即运行",
+        running: "正在执行…",
+        describeLabel: "告诉如期你想自动完成什么",
+        nlHint: "无需填写复杂规则",
+        analyzeBtn: "理解任务意图",
+        sampleOil: "每天 10 点查深圳/杭州油价",
+        sampleStock: "工作日 9:30 美股早报分析",
+        sampleRepo: "每天 9 点同步工作目录",
+        intentTitle: "请确认以下任务理解",
+        fieldTitle: "任务名称",
+        fieldTime: "执行时间",
+        fieldContent: "执行内容",
+        fieldFormat: "展示形式",
+        refineBtn: "补充调整",
+        confirmCreateBtn: "确认无误，创建任务",
+        externalTriggerLabel: "外部快捷触发",
+        triggerLinkTitle: "通过快捷链接远程触发",
+        triggerLinkDesc: "可在快捷指令或其他工具中调用，仅应用运行时生效",
+        copyLink: "复制链接",
+        linkCopied: "已复制快捷触发链接",
+        secGeneral: "常规与外观",
+        setLang: "界面语言",
+        setTheme: "外观模式",
+        themeLight: "浅色",
+        themeDark: "深色",
+        secEngine: "智能引擎 (OpenCode)",
+        setStatus: "运行状态",
+        setStatusDesc: "已检测到本机安装的 OpenCode",
+        readyBadge: "已就绪",
+        setModel: "默认模型",
+        setModelDesc: "自动读取你本地配置的可用模型",
+        setBrowser: "本地浏览器增强",
+        setBrowserDesc: "已检测到 Ego Lite，深度分析任务可自动使用",
+        secRuntime: "运行方式",
+        setMenuBar: "关闭窗口时留在顶部菜单栏",
+        setMenuBarDesc: "保持定时任务在后台安静运行，退出应用后停止",
+        setExternal: "允许外部快捷链接触发",
+        preflightTitle: "需要先安装 OpenCode 才能开始",
+        preflightDesc: "如期依赖你电脑本地的 OpenCode 来理解自然语言并自动执行任务。当前未检测到它，请完成安装后再重新检测。",
+        preflightStep1: "前往 OpenCode 官网或通过 Homebrew 完成本地安装",
+        preflightStep2: "在 OpenCode 中配置至少一个你常用的智能模型",
+        preflightStep3: "回到这里点击「重新检测」，即可立即进入主界面",
+        recheckBtn: "重新检测环境",
+        modelSaved: "已切换默认智能模型",
+        modelsRefreshed: "已刷新本地可用模型列表",
+        taskCreated: "任务已创建并加入日程",
+        runSuccess: "本次手动执行已完成",
+        filterAll: "全部",
+        filterFail: "仅异常"
+      },
+      en: {
+        appName: "Cadence",
+        appSubtitle: "Schedule routines in plain language",
+        engineReady: "OpenCode Ready",
+        tabTasks: "Tasks",
+        tabCreate: "New",
+        tabSettings: "Settings",
+        activeTasksLabel: "Scheduled Routines",
+        quickCreateCta: "Create a routine in one sentence",
+        runNow: "Run Now",
+        running: "Running…",
+        describeLabel: "Describe what you want automated",
+        nlHint: "No complex rules needed",
+        analyzeBtn: "Understand",
+        sampleOil: "Daily 10:00 fuel price table",
+        sampleStock: "Weekdays 09:30 US market brief",
+        sampleRepo: "Daily 09:00 workspace sync",
+        intentTitle: "Please confirm your routine",
+        fieldTitle: "Name",
+        fieldTime: "Schedule",
+        fieldContent: "Action",
+        fieldFormat: "Output",
+        refineBtn: "Refine",
+        confirmCreateBtn: "Confirm & Create",
+        externalTriggerLabel: "Quick External Trigger",
+        triggerLinkTitle: "Trigger via quick link",
+        triggerLinkDesc: "Works with Shortcuts or other tools while the app is open",
+        copyLink: "Copy Link",
+        linkCopied: "Trigger link copied",
+        secGeneral: "General & Appearance",
+        setLang: "Language",
+        setTheme: "Appearance",
+        themeLight: "Light",
+        themeDark: "Dark",
+        secEngine: "Intelligence (OpenCode)",
+        setStatus: "Status",
+        setStatusDesc: "Local OpenCode installation detected",
+        readyBadge: "Ready",
+        setModel: "Default Model",
+        setModelDesc: "Loaded directly from your local OpenCode setup",
+        setBrowser: "Browser Research Boost",
+        setBrowserDesc: "Ego Lite detected for deeper data gathering",
+        secRuntime: "Behavior",
+        setMenuBar: "Keep running in menu bar on close",
+        setMenuBarDesc: "Routines stay active quietly until you quit the app",
+        setExternal: "Allow external trigger links",
+        preflightTitle: "OpenCode is required to start",
+        preflightDesc: "Cadence uses your local OpenCode to understand plain language and run routines. Please install it first.",
+        preflightStep1: "Install OpenCode locally via its website or Homebrew",
+        preflightStep2: "Configure at least one model inside OpenCode",
+        preflightStep3: "Return here and click Check Again to enter",
+        recheckBtn: "Check Again",
+        modelSaved: "Default model updated",
+        modelsRefreshed: "Local model list refreshed",
+        taskCreated: "Routine created and scheduled",
+        runSuccess: "Manual run completed",
+        filterAll: "All",
+        filterFail: "Issues"
+      }
+    };
+
+    /* =========================================================
+       Real 3 User Cases Data
+       ========================================================= */
+    let currentLang = "zh";
+    let currentTab = "tasks";
+    let activeDetailId = null;
+    let activeHistoryIdx = 0;
+    let historyPopoverOpen = false;
+    let historyFilter = "all";
+    let tuiSelectedIdx = 0;
+    let intentRound = 1;
+
+    const TASKS = [
+      {
+        id: "oil",
+        iconType: "amber",
+        iconSvg: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`,
+        title: { zh: "深圳与杭州每日油价查询", en: "Shenzhen & Hangzhou Fuel Prices" },
+        schedule: { zh: "每天 10:00", en: "Daily 10:00" },
+        formatTag: { zh: "表格", en: "Table" },
+        status: "done",
+        statusText: { zh: "今日已完成", en: "Done today" },
+        enabled: true,
+        runs: [
+          {
+            label: { zh: "今天 10:00", en: "Today 10:00" },
+            date: "2026-12-13 10:00",
+            duration: "3.8s",
+            status: "ok",
+            trigger: { zh: "定时", en: "Scheduled" },
+            type: "table",
+            columns: { zh: ["油品标号", "深圳 (元/升)", "杭州 (元/升)"], en: ["Grade", "Shenzhen (¥/L)", "Hangzhou (¥/L)"] },
+            rows: [
+              ["92# 汽油", "7.58", "7.53"],
+              ["95# 汽油", "8.21", "8.01"],
+              ["98# 汽油", "9.71", "8.79"],
+              ["0# 柴油", "7.22", "7.19"]
+            ],
+            note: {
+              zh: "两地今日油价保持平稳，暂无新一轮调价变动。",
+              en: "Fuel prices in both cities remain steady today with no adjustment."
+            }
+          },
+          {
+            label: { zh: "昨天 10:00", en: "Yesterday 10:00" },
+            date: "2026-12-12 10:00",
+            duration: "4.1s",
+            status: "ok",
+            trigger: { zh: "定时", en: "Scheduled" },
+            type: "table",
+            columns: { zh: ["油品标号", "深圳 (元/升)", "杭州 (元/升)"], en: ["Grade", "Shenzhen (¥/L)", "Hangzhou (¥/L)"] },
+            rows: [
+              ["92# 汽油", "7.58", "7.53"],
+              ["95# 汽油", "8.21", "8.01"],
+              ["98# 汽油", "9.71", "8.79"],
+              ["0# 柴油", "7.22", "7.19"]
+            ],
+            note: { zh: "与前一日持平。", en: "Unchanged from the previous day." }
+          },
+          {
+            label: { zh: "12月11日 14:22", en: "Dec 11 14:22" },
+            date: "2026-12-11 14:22",
+            duration: "3.5s",
+            status: "ok",
+            trigger: { zh: "快捷链接", en: "Quick Link" },
+            type: "table",
+            columns: { zh: ["油品标号", "深圳 (元/升)", "杭州 (元/升)"], en: ["Grade", "Shenzhen (¥/L)", "Hangzhou (¥/L)"] },
+            rows: [
+              ["92# 汽油", "7.58", "7.53"],
+              ["95# 汽油", "8.21", "8.01"],
+              ["98# 汽油", "9.71", "8.79"],
+              ["0# 柴油", "7.22", "7.19"]
+            ],
+            note: { zh: "通过外部快捷链接触发查询，结果正常。", en: "Triggered via quick external link." }
+          },
+          {
+            label: { zh: "12月10日 10:00", en: "Dec 10 10:00" },
+            date: "2026-12-10 10:00",
+            duration: "2.1s",
+            status: "fail",
+            trigger: { zh: "定时", en: "Scheduled" },
+            type: "error",
+            errorMsg: {
+              zh: "当时网络连接不稳定，未能获取到最新油价页面。你可以随时点击右上角「立即运行」重试。",
+              en: "Network was temporarily unavailable during this run. Click Run Now to retry anytime."
+            }
+          },
+          {
+            label: { zh: "12月9日 10:00", en: "Dec 9 10:00" },
+            date: "2026-12-09 10:00",
+            duration: "4.0s",
+            status: "ok",
+            trigger: { zh: "定时", en: "Scheduled" },
+            type: "table",
+            columns: { zh: ["油品标号", "深圳 (元/升)", "杭州 (元/升)"], en: ["Grade", "Shenzhen (¥/L)", "Hangzhou (¥/L)"] },
+            rows: [
+              ["92# 汽油", "7.51", "7.46"],
+              ["95# 汽油", "8.14", "7.94"],
+              ["98# 汽油", "9.64", "8.72"],
+              ["0# 柴油", "7.15", "7.12"]
+            ],
+            note: { zh: "调价窗口前一日价格，次日零点预计小幅上调约 0.07 元/升。", en: "Day before price adjustment window." }
+          },
+          {
+            label: { zh: "12月8日 10:00", en: "Dec 8 10:00" },
+            date: "2026-12-08 10:00",
+            duration: "3.9s",
+            status: "ok",
+            trigger: { zh: "定时", en: "Scheduled" },
+            type: "table",
+            columns: { zh: ["油品标号", "深圳 (元/升)", "杭州 (元/升)"], en: ["Grade", "Shenzhen (¥/L)", "Hangzhou (¥/L)"] },
+            rows: [
+              ["92# 汽油", "7.51", "7.46"],
+              ["95# 汽油", "8.14", "7.94"],
+              ["98# 汽油", "9.64", "8.72"],
+              ["0# 柴油", "7.15", "7.12"]
+            ],
+            note: { zh: "两地价格平稳。", en: "Prices stable in both cities." }
+          },
+          {
+            label: { zh: "12月7日 11:05", en: "Dec 7 11:05" },
+            date: "2026-12-07 11:05",
+            duration: "3.7s",
+            status: "ok",
+            trigger: { zh: "手动", en: "Manual" },
+            type: "table",
+            columns: { zh: ["油品标号", "深圳 (元/升)", "杭州 (元/升)"], en: ["Grade", "Shenzhen (¥/L)", "Hangzhou (¥/L)"] },
+            rows: [
+              ["92# 汽油", "7.51", "7.46"],
+              ["95# 汽油", "8.14", "7.94"],
+              ["98# 汽油", "9.64", "8.72"],
+              ["0# 柴油", "7.15", "7.12"]
+            ],
+            note: { zh: "手动运行记录。", en: "Manual run record." }
+          }
+        ]
+      },
+      {
+        id: "stock",
+        iconType: "sage",
+        iconSvg: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>`,
+        title: { zh: "美股早报与标的深度分析", en: "US Market Morning Brief & Analysis" },
+        schedule: { zh: "工作日 09:30", en: "Weekdays 09:30" },
+        formatTag: { zh: "详细报告", en: "Report" },
+        status: "wait",
+        statusText: { zh: "等待明日执行", en: "Scheduled" },
+        enabled: true,
+        runs: [
+          {
+            label: { zh: "昨天 09:30", en: "Yesterday 09:30" },
+            date: "2026-12-12 09:30",
+            duration: "14.2s",
+            type: "report",
+            browserBoost: true,
+            kpis: [
+              { label: "S&P 500", val: "+0.84%", dir: "up" },
+              { label: "NASDAQ", val: "+1.12%", dir: "up" },
+              { label: "NVDA", val: "+2.45%", dir: "up" }
+            ],
+            sections: {
+              zh: [
+                { h: "隔夜大盘概览", p: "美股三大指数集体收涨，科技与半导体板块领跑。市场对通胀回落预期升温，美债收益率小幅回落，资金重新回流高成长标的。" },
+                { h: "重点标的深度简析（NVDA）", p: "当日成交额放大 18%，收于阶段高位。结合本地 Ego Lite 浏览器补充采集的机构研报摘要，数据中心新架构交付节奏好于预期，短期支撑位看前高附近，建议关注下周产业链财报催化。" }
+              ],
+              en: [
+                { h: "Market Overview", p: "Major US indices closed higher led by semiconductors and large-cap tech as Treasury yields eased." },
+                { h: "Target Deep Dive (NVDA)", p: "Volume rose 18% with strong institutional inflows. Supplemental data gathered via local Ego Lite browser indicates ahead-of-schedule data center shipments." }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        id: "repo",
+        iconType: "slate",
+        iconSvg: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
+        title: { zh: "工作目录文件同步与整理", en: "Workspace Projects Sync" },
+        schedule: { zh: "每天 09:00", en: "Daily 09:00" },
+        formatTag: { zh: "摘要清单", en: "Summary" },
+        status: "paused",
+        statusText: { zh: "已暂停", en: "Paused" },
+        enabled: false,
+        runs: [
+          {
+            label: { zh: "12月12日 09:00", en: "Dec 12 09:00" },
+            date: "2026-12-12 09:00",
+            duration: "9.4s",
+            type: "table",
+            columns: { zh: ["项目名称", "同步状态", "说明"], en: ["Project", "Status", "Notes"] },
+            rows: [
+              ["schedule-manager", "已同步最新", "无冲突"],
+              ["design-tokens", "已同步最新", "自动合并 1 处配置差异"],
+              ["notes-vault", "已是最新", "无需更新"]
+            ],
+            note: {
+              zh: "共检查 3 个目录，全部保持最新状态。",
+              en: "Checked 3 folders. Everything is up to date."
+            }
+          }
+        ]
+      }
+    ];
+
+    function t(key) {
+      return I18N[currentLang][key] || key;
+    }
+
+    function applyI18n() {
+      document.querySelectorAll("[data-i18n]").forEach(el => {
+        el.textContent = t(el.dataset.i18n);
+      });
+      document.getElementById("setting-lang-select").value = currentLang;
+      renderTaskList();
+      if (activeDetailId) renderDetail();
+      renderTui();
+    }
+
+    function setLang(lang) {
+      currentLang = lang;
+      document.querySelectorAll("[data-lang-btn]").forEach(b => b.classList.toggle("active", b.dataset.langBtn === lang));
+      applyI18n();
+    }
+
+    function setTheme(theme) {
+      document.documentElement.setAttribute("data-theme", theme);
+      document.querySelectorAll("[data-theme-btn]").forEach(b => b.classList.toggle("active", b.dataset.themeBtn === theme));
+      document.querySelectorAll("[data-theme-seg]").forEach(b => b.classList.toggle("active", b.dataset.themeSeg === theme));
+    }
+
+    function setSurface(mode) {
+      document.querySelectorAll("[data-mode]").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
+      const gui = document.getElementById("gui-window");
+      const tui = document.getElementById("tui-window");
+      const preflight = document.getElementById("view-preflight");
+      const mainHeader = document.getElementById("main-header");
+      const detailHeader = document.getElementById("detail-header");
+      const enginePill = document.getElementById("engine-status-pill");
+
+      if (mode === "tui") {
+        gui.classList.add("hidden");
+        tui.classList.remove("hidden");
+        renderTui();
+      } else if (mode === "preflight") {
+        tui.classList.add("hidden");
+        gui.classList.remove("hidden");
+        mainHeader.classList.add("hidden");
+        detailHeader.classList.add("hidden");
+        enginePill.classList.add("hidden");
+        ["view-tasks", "view-create", "view-detail", "view-settings"].forEach(id => document.getElementById(id).classList.add("hidden"));
+        preflight.classList.remove("hidden");
+      } else {
+        tui.classList.add("hidden");
+        gui.classList.remove("hidden");
+        preflight.classList.add("hidden");
+        enginePill.classList.remove("hidden");
+        if (activeDetailId) {
+          mainHeader.classList.add("hidden");
+          detailHeader.classList.remove("hidden");
+          document.getElementById("view-detail").classList.remove("hidden");
+        } else {
+          switchTab(currentTab);
+        }
+      }
+    }
+
+    function switchTab(tab) {
+      currentTab = tab;
+      activeDetailId = null;
+      document.getElementById("main-header").classList.remove("hidden");
+      document.getElementById("detail-header").classList.add("hidden");
+      document.getElementById("view-preflight").classList.add("hidden");
+      document.getElementById("engine-status-pill").classList.remove("hidden");
+
+      document.querySelectorAll(".seg-control [data-tab]").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.tab === tab);
+      });
+
+      ["tasks", "create", "settings", "detail"].forEach(v => {
+        document.getElementById(`view-${v}`).classList.toggle("hidden", v !== tab);
+      });
+    }
+
+    function renderTaskList() {
+      const container = document.getElementById("task-list-container");
+      document.getElementById("task-count-label").textContent = currentLang === "zh" ? `${TASKS.length} 项` : `${TASKS.length} items`;
+
+      container.innerHTML = TASKS.map(task => {
+        const badgeClass = task.enabled ? task.status : "paused";
+        const badgeLabel = task.enabled ? task.statusText[currentLang] : (currentLang === "zh" ? "已暂停" : "Paused");
+        return `
+          <div class="card task-card" onclick="openDetail('${task.id}')">
+            <div class="task-icon ${task.iconType}">${task.iconSvg}</div>
+            <div class="task-main">
+              <div class="task-title-row">
+                <span class="task-title">${task.title[currentLang]}</span>
+              </div>
+              <div class="task-meta">
+                <span>${task.schedule[currentLang]}</span>
+                <span class="meta-dot"></span>
+                <span>${task.formatTag[currentLang]}</span>
+                <span class="badge-soft ${badgeClass}">${badgeLabel}</span>
+              </div>
+            </div>
+            <div class="task-actions" onclick="event.stopPropagation()">
+              <button class="switch ${task.enabled ? "on" : ""}" onclick="toggleTask('${task.id}')"></button>
+              <span class="chevron" onclick="openDetail('${task.id}')">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+              </span>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function toggleTask(id) {
+      const task = TASKS.find(t => t.id === id);
+      if (!task) return;
+      task.enabled = !task.enabled;
+      renderTaskList();
+      renderTui();
+    }
+
+    function openDetail(id) {
+      activeDetailId = id;
+      activeHistoryIdx = 0;
+      historyPopoverOpen = false;
+      historyFilter = "all";
+      document.getElementById("history-popover").classList.add("hidden");
+      document.getElementById("main-header").classList.add("hidden");
+      document.getElementById("detail-header").classList.remove("hidden");
+      ["view-tasks", "view-create", "view-settings"].forEach(v => document.getElementById(v).classList.add("hidden"));
+      document.getElementById("view-detail").classList.remove("hidden");
+      renderDetail();
+    }
+
+    function closeDetail() {
+      activeDetailId = null;
+      historyPopoverOpen = false;
+      document.getElementById("history-popover").classList.add("hidden");
+      switchTab("tasks");
+    }
+
+    function toggleHistoryPopover(e) {
+      if (e) e.stopPropagation();
+      historyPopoverOpen = !historyPopoverOpen;
+      document.getElementById("history-popover").classList.toggle("hidden", !historyPopoverOpen);
+    }
+
+    function setHistoryFilter(filter) {
+      historyFilter = filter;
+      document.querySelectorAll("[data-hfilter]").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.hfilter === filter);
+      });
+      renderDetail();
+    }
+
+    function stepHistory(delta) {
+      const task = TASKS.find(t => t.id === activeDetailId);
+      if (!task) return;
+      const next = activeHistoryIdx + delta;
+      if (next >= 0 && next < task.runs.length) {
+        activeHistoryIdx = next;
+        renderDetail();
+      }
+    }
+
+    function renderDetail() {
+      const task = TASKS.find(t => t.id === activeDetailId);
+      if (!task) return;
+      document.getElementById("detail-title").textContent = task.title[currentLang];
+
+      const run = task.runs[activeHistoryIdx] || task.runs[0];
+      const runOk = (run.status || "ok") === "ok";
+
+      // Update compact History Navigation Bar
+      document.getElementById("history-trigger-dot").className = `run-dot ${runOk ? "ok" : "fail"}`;
+      document.getElementById("history-trigger-label").textContent = run.label[currentLang];
+      document.getElementById("history-trigger-count").textContent =
+        currentLang === "zh"
+          ? `第 ${activeHistoryIdx + 1} / ${task.runs.length} 次记录`
+          : `#${activeHistoryIdx + 1} of ${task.runs.length}`;
+      document.getElementById("history-newer-btn").disabled = activeHistoryIdx <= 0;
+      document.getElementById("history-older-btn").disabled = activeHistoryIdx >= task.runs.length - 1;
+
+      // Render Vertical Scrollable History Popover List
+      document.getElementById("history-popover-summary").textContent =
+        currentLang === "zh" ? `全部历史记录（共 ${task.runs.length} 次）` : `Run History (${task.runs.length} total)`;
+
+      const listEl = document.getElementById("history-list");
+      const filtered = task.runs
+        .map((r, idx) => ({ r, idx }))
+        .filter(item => historyFilter === "all" || (item.r.status || "ok") === "fail");
+
+      if (filtered.length === 0) {
+        listEl.innerHTML = `<div style="padding:20px;text-align:center;font-size:13px;color:var(--text-tertiary);">${currentLang === "zh" ? "暂无异常执行记录" : "No failed runs"}</div>`;
+      } else {
+        listEl.innerHTML = filtered.map(({ r, idx }) => {
+          const isOk = (r.status || "ok") === "ok";
+          const trig = r.trigger ? r.trigger[currentLang] : (currentLang === "zh" ? "定时" : "Scheduled");
+          return `
+            <button class="history-row ${idx === activeHistoryIdx ? "active" : ""}" onclick="selectHistory(${idx})">
+              <span class="history-row-left">
+                <span class="run-dot ${isOk ? "ok" : "fail"}"></span>
+                <span class="history-row-time">${r.label[currentLang]}</span>
+                <span class="history-row-tag">${trig}</span>
+              </span>
+              <span class="history-row-right">
+                <span>${r.duration}</span>
+                ${idx === activeHistoryIdx ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent-text)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>` : ""}
+              </span>
+            </button>
+          `;
+        }).join("");
+      }
+
+      const box = document.getElementById("result-content");
+      let bodyHtml = "";
+      if (run.type === "error") {
+        bodyHtml = `
+          <div style="padding:18px 16px;border-radius:10px;background:var(--well-bg);color:var(--text-secondary);font-size:14px;line-height:1.65;">
+            ${run.errorMsg[currentLang]}
+          </div>
+        `;
+      } else if (run.type === "table") {
+        const cols = run.columns[currentLang];
+        bodyHtml = `
+          <table class="data-table">
+            <thead>
+              <tr>${cols.map((c, idx) => `<th class="${idx > 0 ? "num" : ""}">${c}</th>`).join("")}</tr>
+            </thead>
+            <tbody>
+              ${run.rows.map(row => `
+                <tr>${row.map((cell, idx) => `<td class="${idx > 0 ? "num" : ""}">${cell}</td>`).join("")}</tr>
+              `).join("")}
+            </tbody>
+          </table>
+          ${run.note ? `<div class="result-note">${run.note[currentLang]}</div>` : ""}
+        `;
+      } else {
+        const secs = run.sections[currentLang];
+        bodyHtml = `
+          <div class="report-kpi-grid">
+            ${run.kpis.map(k => `
+              <div class="kpi-box">
+                <div class="kpi-label">${k.label}</div>
+                <div class="kpi-val ${k.dir}">${k.val}</div>
+              </div>
+            `).join("")}
+          </div>
+          ${secs.map(s => `
+            <div class="report-section">
+              <h4>${s.h}</h4>
+              <p>${s.p}</p>
+            </div>
+          `).join("")}
+          ${run.browserBoost ? `<div class="result-note">${currentLang === "zh" ? "本次分析已自动调用本地 Ego Lite 浏览器补充采集最新资讯。" : "Supplemental research gathered via local Ego Lite browser."}</div>` : ""}
+        `;
+      }
+
+      const statusHtml = runOk
+        ? `<span class="result-status"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>${currentLang === "zh" ? "执行成功" : "Completed"} · ${run.date}</span>`
+        : `<span class="result-status" style="color:#d97777;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>${currentLang === "zh" ? "未能完成" : "Not Completed"} · ${run.date}</span>`;
+
+      box.innerHTML = `
+        <div class="result-meta">
+          ${statusHtml}
+          <span>${currentLang === "zh" ? "耗时" : "Duration"} ${run.duration}</span>
+        </div>
+        ${bodyHtml}
+      `;
+    }
+
+    function selectHistory(idx) {
+      activeHistoryIdx = idx;
+      historyPopoverOpen = false;
+      document.getElementById("history-popover").classList.add("hidden");
+      renderDetail();
+    }
+
+    document.addEventListener("click", () => {
+      if (historyPopoverOpen) {
+        historyPopoverOpen = false;
+        document.getElementById("history-popover").classList.add("hidden");
+      }
+    });
+
+    function triggerRunNow() {
+      const btn = document.getElementById("run-now-btn");
+      btn.disabled = true;
+      btn.querySelector("span").textContent = t("running");
+      setTimeout(() => {
+        btn.disabled = false;
+        btn.querySelector("span").textContent = t("runNow");
+        showToast(t("runSuccess"));
+      }, 900);
+    }
+
+    function copyTriggerLink() {
+      showToast(t("linkCopied"));
+    }
+
+    /* =========================================================
+       AI Natural Language Creation & Refinement Simulation
+       ========================================================= */
+    const SAMPLES = {
+      oil: {
+        input: "每天早上10点，帮我查一下深圳和杭州最新的油价，做成表格，按标号一行一行显示",
+        title: "深圳与杭州每日油价查询",
+        time: "每天 上午 10:00",
+        content: "获取深圳、杭州两地当日最新油价，按油品标号逐行整理",
+        format: "清晰数据表格（标号 / 深圳 / 杭州）"
+      },
+      stock: {
+        input: "每个工作日早上9点半，帮我总结前一天美股行情并深入分析英伟达，如果电脑上有 Ego Lite 就用它多查点资料",
+        title: "美股早报与标的深度分析",
+        time: "每个工作日 上午 09:30",
+        content: "总结隔夜美股走势并深度分析英伟达（自动结合本地 Ego Lite 浏览器收集数据）",
+        format: "结构化早报（核心指数 + 深度分析）"
+      },
+      repo: {
+        input: "每天早上9点，整理我工作目录下所有项目，同步最新内容并处理冲突",
+        title: "工作目录文件同步与整理",
+        time: "每天 上午 09:00",
+        content: "检查工作目录下各项目并同步最新变更，自动处理常见冲突",
+        format: "项目同步摘要清单"
+      }
+    };
+
+    function fillSample(key) {
+      const s = SAMPLES[key];
+      document.getElementById("nl-input").value = s.input;
+      intentRound = 1;
+      updateDraftCard(s.title, s.time, s.content, s.format);
+    }
+
+    function analyzeIntent() {
+      const val = document.getElementById("nl-input").value.trim();
+      if (!val) {
+        fillSample("oil");
+        return;
+      }
+      intentRound = 1;
+      if (val.includes("美股") || val.toLowerCase().includes("stock")) {
+        const s = SAMPLES.stock;
+        updateDraftCard(s.title, s.time, s.content, s.format);
+      } else if (val.includes("目录") || val.includes("同步")) {
+        const s = SAMPLES.repo;
+        updateDraftCard(s.title, s.time, s.content, s.format);
+      } else {
+        updateDraftCard(
+          val.length > 16 ? val.slice(0, 14) + "…" : val,
+          "每天 上午 09:00",
+          val,
+          "清晰可读的摘要视图"
+        );
+      }
+      showToast(currentLang === "zh" ? "已完成任务意图理解" : "Routine understood");
+    }
+
+    function refineIntent() {
+      const ref = document.getElementById("refine-input").value.trim();
+      if (!ref) return;
+      intentRound++;
+      if (ref.includes("工作日") || ref.includes("9") || ref.includes("八点")) {
+        document.getElementById("draft-time").textContent = ref;
+      } else {
+        const cur = document.getElementById("draft-content").textContent;
+        document.getElementById("draft-content").textContent = `${cur}（已补充：${ref}）`;
+      }
+      document.getElementById("intent-round-badge").textContent = currentLang === "zh" ? `第 ${intentRound} 轮优化` : `Refined #${intentRound}`;
+      document.getElementById("refine-input").value = "";
+      showToast(currentLang === "zh" ? "已根据你的补充更新理解" : "Updated with your feedback");
+    }
+
+    function updateDraftCard(title, time, content, format) {
+      document.getElementById("draft-title").textContent = title;
+      document.getElementById("draft-time").textContent = time;
+      document.getElementById("draft-content").textContent = content;
+      document.getElementById("draft-format").textContent = format;
+      document.getElementById("intent-round-badge").textContent = currentLang === "zh" ? `第 ${intentRound} 轮理解` : `Draft #${intentRound}`;
+    }
+
+    function confirmCreateTask() {
+      const title = document.getElementById("draft-title").textContent;
+      const time = document.getElementById("draft-time").textContent;
+      TASKS.unshift({
+        id: "custom-" + Date.now(),
+        iconType: "sage",
+        iconSvg: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
+        title: { zh: title, en: title },
+        schedule: { zh: time, en: time },
+        formatTag: { zh: "自动整理", en: "Structured" },
+        status: "wait",
+        statusText: { zh: "等待执行", en: "Scheduled" },
+        enabled: true,
+        runs: [TASKS[0].runs[0]]
+      });
+      renderTaskList();
+      switchTab("tasks");
+      showToast(t("taskCreated"));
+    }
+
+    function recheckEnv() {
+      showToast(currentLang === "zh" ? "检测到 OpenCode 已就绪，正在进入…" : "OpenCode ready, launching…");
+      setTimeout(() => setSurface("gui"), 650);
+    }
+
+    /* =========================================================
+       Terminal TUI Renderer & Keyboard Support
+       ========================================================= */
+    function renderTui() {
+      const listEl = document.getElementById("tui-task-list");
+      listEl.innerHTML = TASKS.map((task, idx) => `
+        <div class="tui-item ${idx === tuiSelectedIdx ? "active" : ""}" onclick="tuiSelectedIdx=${idx};renderTui();">
+          <div>${idx === tuiSelectedIdx ? "▸" : " "} ${task.title[currentLang]}</div>
+          <div class="tui-item-sub">&nbsp; ${task.schedule[currentLang]} · ${task.enabled ? (currentLang === "zh" ? "已开启" : "ON") : (currentLang === "zh" ? "已暂停" : "OFF")}</div>
+        </div>
+      `).join("");
+
+      const active = TASKS[tuiSelectedIdx] || TASKS[0];
+      const run = active.runs[0];
+      document.getElementById("tui-result-title").textContent = `${currentLang === "zh" ? "最新执行结果" : "Latest Result"} (${run.label[currentLang]})`;
+
+      const bodyEl = document.getElementById("tui-result-body");
+      if (run.type === "table") {
+        const cols = run.columns[currentLang];
+        bodyEl.innerHTML = `
+          <table class="tui-table">
+            <thead><tr>${cols.map(c => `<th>${c}</th>`).join("")}</tr></thead>
+            <tbody>${run.rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody>
+          </table>
+          <div style="color:#72c4a1;font-size:13px;">✓ ${currentLang === "zh" ? "执行成功" : "Completed"} · ${run.duration}</div>
+          <div style="color:#8a8d96;font-size:13px;margin-top:6px;">${run.note ? run.note[currentLang] : ""}</div>
+        `;
+      } else {
+        const secs = run.sections[currentLang];
+        bodyEl.innerHTML = `
+          <div style="margin-bottom:10px;color:#72c4a1;">${run.kpis.map(k => `${k.label} ${k.val}`).join("  |  ")}</div>
+          ${secs.map(s => `
+            <div style="margin-bottom:10px;">
+              <div style="color:#ffffff;font-weight:600;"># ${s.h}</div>
+              <div style="color:#a1a1aa;font-size:13px;margin-top:2px;">${s.p}</div>
+            </div>
+          `).join("")}
+          <div style="color:#72c4a1;font-size:13px;">✓ ${currentLang === "zh" ? "执行成功" : "Completed"} · ${run.duration}</div>
+        `;
+      }
+    }
+
+    document.addEventListener("keydown", e => {
+      if (document.getElementById("tui-window").classList.contains("hidden")) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        tuiSelectedIdx = (tuiSelectedIdx + 1) % TASKS.length;
+        renderTui();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        tuiSelectedIdx = (tuiSelectedIdx - 1 + TASKS.length) % TASKS.length;
+        renderTui();
+      } else if (e.key === " ") {
+        e.preventDefault();
+        toggleTask(TASKS[tuiSelectedIdx].id);
+      }
+    });
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => el.classList.remove("show"), 2000);
+    }
+
+    // Initialize
+    fillSample("oil");
+    applyI18n();
+  </script>
+</body>
+</html>

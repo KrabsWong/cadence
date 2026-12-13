@@ -1,0 +1,23 @@
+[package]
+name = "chrono-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.8.0"
+nsh-base = "0.8.0"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["clock"] }
+uuid = { version = "1", features = ["v4"] }
+cron = "0.15"
+tiny_http = "0.12"
+
+# Task scheduling and the local trigger service arrive in a later work order;
+# the dependencies stay so the manifest does not churn between builds.
+[lints.cargo]
+unused_dependencies = "allow"

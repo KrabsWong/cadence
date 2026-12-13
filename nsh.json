@@ -1,0 +1,11 @@
+{
+  "name": "Cadence",
+  "id": "com.example.cadence",
+  "version": "1.0.0",
+  "build": 1,
+  "dependencies": {
+    "chrono-native": {
+      "path": "ext/chrono-native"
+    }
+  }
+}
