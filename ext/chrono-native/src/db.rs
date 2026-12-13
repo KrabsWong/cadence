@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The schema version written to `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// The port the local webhook trigger service listens on by default.
 pub const DEFAULT_WEBHOOK_PORT: u16 = 19820;
@@ -122,6 +122,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     title               TEXT NOT NULL,
     user_input          TEXT NOT NULL DEFAULT '',
     task_prompt         TEXT NOT NULL DEFAULT '',
+    what_it_does        TEXT NOT NULL DEFAULT '',
+    expected_result     TEXT NOT NULL DEFAULT '',
     cron_expr           TEXT NOT NULL,
     schedule_human_zh   TEXT NOT NULL DEFAULT '',
     schedule_human_en   TEXT NOT NULL DEFAULT '',
@@ -223,6 +225,14 @@ pub struct TaskItem {
     pub user_input: String,
     /// The instruction handed to OpenCode.
     pub task_prompt: String,
+    /// What the task does, in the user's language, as the confirmation card
+    /// showed it. Older rows read back as an empty string.
+    #[serde(default)]
+    pub what_it_does: String,
+    /// What the task will hand back, as the confirmation card showed it.
+    /// Older rows read back as an empty string.
+    #[serde(default)]
+    pub expected_result: String,
     /// The 5-field Crontab expression (never shown to the user).
     pub cron_expr: String,
     /// The schedule in Chinese, e.g. `每天 上午 10:00`.
@@ -281,9 +291,14 @@ pub struct TaskDraft {
     /// `amber`, `sage`, or `slate`.
     #[serde(alias = "icon_type")]
     pub icon_type: String,
-    /// A one-line plain-language summary of what the task does.
+    /// A plain-language summary of what the task does, written for the user
+    /// to check before confirming.
     #[serde(alias = "summary_human")]
     pub summary_human: String,
+    /// The plain-language result the task will deliver, written for the user
+    /// to check before confirming.
+    #[serde(default, alias = "expected_result")]
+    pub expected_result: String,
 }
 
 /// One execution of a task, as a history row shows it.
@@ -486,7 +501,8 @@ impl Db {
     /// Every task, newest first, with the status of its latest run.
     pub fn list_tasks(&self) -> Result<Vec<TaskItem>, DbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT t.id, t.title, t.user_input, t.task_prompt, t.cron_expr,
+            "SELECT t.id, t.title, t.user_input, t.task_prompt,
+                    t.what_it_does, t.expected_result, t.cron_expr,
                     t.schedule_human_zh, t.schedule_human_en, t.output_mode,
                     t.icon_type, t.enabled, t.webhook_enabled, t.webhook_token,
                     t.last_fired_minute, t.created_at, t.updated_at,
@@ -512,7 +528,8 @@ impl Db {
         let task = self
             .conn
             .query_row(
-                "SELECT id, title, user_input, task_prompt, cron_expr,
+                "SELECT id, title, user_input, task_prompt,
+                        what_it_does, expected_result, cron_expr,
                         schedule_human_zh, schedule_human_en, output_mode,
                         icon_type, enabled, webhook_enabled, webhook_token,
                         last_fired_minute, created_at, updated_at
@@ -545,21 +562,25 @@ impl Db {
         } else {
             draft.task_prompt.trim().to_owned()
         };
+        let what_it_does = draft.summary_human.trim();
+        let expected_result = draft.expected_result.trim();
 
         self.conn.execute(
             "INSERT INTO tasks (
-                id, title, user_input, task_prompt, cron_expr,
-                schedule_human_zh, schedule_human_en, output_mode, icon_type,
-                enabled, webhook_enabled, webhook_token, last_fired_minute,
-                created_at, updated_at
+                id, title, user_input, task_prompt, what_it_does, expected_result,
+                cron_expr, schedule_human_zh, schedule_human_en, output_mode,
+                icon_type, enabled, webhook_enabled, webhook_token,
+                last_fired_minute, created_at, updated_at
              ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, 1, ?10, NULL, ?11, ?11
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, 1, ?12, NULL, ?13, ?13
              )",
             params![
                 id,
                 title,
                 user_input.trim(),
                 task_prompt,
+                what_it_does,
+                expected_result,
                 cron_expr,
                 draft.schedule_human_zh.trim(),
                 draft.schedule_human_en.trim(),
@@ -598,24 +619,30 @@ impl Db {
         } else {
             draft.task_prompt.trim().to_owned()
         };
+        let what_it_does = draft.summary_human.trim();
+        let expected_result = draft.expected_result.trim();
 
         let changed = self.conn.execute(
             "UPDATE tasks
                 SET title = ?2,
                     user_input = ?3,
                     task_prompt = ?4,
-                    cron_expr = ?5,
-                    schedule_human_zh = ?6,
-                    schedule_human_en = ?7,
-                    output_mode = ?8,
-                    icon_type = ?9,
-                    updated_at = ?10
+                    what_it_does = ?5,
+                    expected_result = ?6,
+                    cron_expr = ?7,
+                    schedule_human_zh = ?8,
+                    schedule_human_en = ?9,
+                    output_mode = ?10,
+                    icon_type = ?11,
+                    updated_at = ?12
               WHERE id = ?1",
             params![
                 task_id,
                 title,
                 user_input.trim(),
                 task_prompt,
+                what_it_does,
+                expected_result,
                 cron_expr,
                 draft.schedule_human_zh.trim(),
                 draft.schedule_human_en.trim(),
@@ -908,14 +935,54 @@ fn new_webhook_token() -> String {
 
 fn migrate(conn: &Connection) -> Result<(), DbError> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if current < SCHEMA_VERSION {
-        // A single versioned step today; later versions append their own
-        // `if current < N` block above this one.
+    if current >= SCHEMA_VERSION {
+        return Ok(());
+    }
+
+    // v1 is the first schema Cadence shipped. A database at 0 is brand new,
+    // so [`SCHEMA`] already carries every column and writing it is the whole
+    // migration.
+    if current < 1 {
         conn.execute_batch(&format!(
-            "BEGIN;\n{SCHEMA}\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
+            "BEGIN;\n{SCHEMA}\nPRAGMA user_version = 1;\nCOMMIT;"
         ))?;
     }
+
+    // v2 adds the two-part, user-facing plan to every task. Existing rows
+    // keep everything they had; the new columns read back as empty strings.
+    if current < 2 {
+        let has_what_it_does = table_has_column(conn, "tasks", "what_it_does")?;
+        let has_expected_result = table_has_column(conn, "tasks", "expected_result")?;
+        let mut batch = String::from("BEGIN;\n");
+        if !has_what_it_does {
+            batch.push_str(
+                "ALTER TABLE tasks ADD COLUMN what_it_does TEXT NOT NULL DEFAULT '';\n",
+            );
+        }
+        if !has_expected_result {
+            batch.push_str(
+                "ALTER TABLE tasks ADD COLUMN expected_result TEXT NOT NULL DEFAULT '';\n",
+            );
+        }
+        batch.push_str(&format!("PRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"));
+        conn.execute_batch(&batch)?;
+    }
+
     Ok(())
+}
+
+/// Whether `table` already has `column`, so a migration step can run against a
+/// database that is at the right version but was written by an interim build.
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, DbError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn task_from_row(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
@@ -924,28 +991,30 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
         title: row.get(1)?,
         user_input: row.get(2)?,
         task_prompt: row.get(3)?,
-        cron_expr: row.get(4)?,
-        schedule_human_zh: row.get(5)?,
-        schedule_human_en: row.get(6)?,
-        output_mode: row.get(7)?,
-        icon_type: row.get(8)?,
-        enabled: row.get(9)?,
-        webhook_enabled: row.get(10)?,
-        webhook_token: row.get(11)?,
+        what_it_does: row.get(4)?,
+        expected_result: row.get(5)?,
+        cron_expr: row.get(6)?,
+        schedule_human_zh: row.get(7)?,
+        schedule_human_en: row.get(8)?,
+        output_mode: row.get(9)?,
+        icon_type: row.get(10)?,
+        enabled: row.get(11)?,
+        webhook_enabled: row.get(12)?,
+        webhook_token: row.get(13)?,
         webhook_url: String::new(),
-        last_fired_minute: row.get(12)?,
+        last_fired_minute: row.get(14)?,
         last_status: None,
         last_run_at: None,
         next_runs: Vec::new(),
-        created_at: row.get(13)?,
-        updated_at: row.get(14)?,
+        created_at: row.get(15)?,
+        updated_at: row.get(16)?,
     })
 }
 
 fn task_with_last_run_from_row(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
     let mut task = task_from_row(row)?;
-    task.last_status = row.get(15)?;
-    task.last_run_at = row.get(16)?;
+    task.last_status = row.get(17)?;
+    task.last_run_at = row.get(18)?;
     Ok(task)
 }
 
@@ -1034,6 +1103,7 @@ mod tests {
             output_mode: "table".to_owned(),
             icon_type: "amber".to_owned(),
             summary_human: "获取两地油价并按标号整理".to_owned(),
+            expected_result: "一张按城市与油品标号逐行对比的价格表，并附一句整体走势说明".to_owned(),
         }
     }
 
@@ -1146,6 +1216,8 @@ mod tests {
         assert_eq!(task.cron_expr, "0 10 * * *");
         assert_eq!(task.output_mode, "table");
         assert_eq!(task.icon_type, "amber");
+        assert_eq!(task.what_it_does, draft.summary_human);
+        assert_eq!(task.expected_result, draft.expected_result);
         assert!(task.enabled);
         assert!(task.webhook_enabled);
         assert_eq!(task.webhook_token.len(), 32);
@@ -1202,12 +1274,155 @@ mod tests {
         assert_eq!(task.output_mode, "table");
         assert_eq!(task.icon_type, "amber");
         assert_eq!(task.task_prompt, draft.summary_human);
+        assert_eq!(task.what_it_does, draft.summary_human);
+        assert_eq!(task.expected_result, draft.expected_result);
 
         draft.title.clear();
         assert!(db.create_task(&draft, "查油价").is_err());
         draft.title = "油价".to_owned();
         draft.cron_expr.clear();
         assert!(db.create_task(&draft, "查油价").is_err());
+    }
+
+    #[test]
+    fn update_task_rewrites_the_two_part_plan() {
+        let (_dir, db) = open_temp("task-update-plan");
+        let task = db.create_task(&sample_draft(), "查油价").unwrap();
+
+        let mut draft = sample_draft();
+        draft.summary_human = "采集深圳、杭州、北京三地当日油价，按 92/95/98 标号逐行整理".to_owned();
+        draft.expected_result =
+            "① 三地分列的油价对比表 ② 一句涨跌说明 ③ 数据来源与更新时间".to_owned();
+        let updated = db
+            .update_task(&task.id, &draft, "查油价")
+            .unwrap()
+            .expect("the task exists");
+
+        assert_eq!(updated.id, task.id);
+        assert_eq!(updated.what_it_does, draft.summary_human);
+        assert_eq!(updated.expected_result, draft.expected_result);
+        assert_eq!(
+            db.get_task(&task.id).unwrap().unwrap().expected_result,
+            draft.expected_result
+        );
+    }
+
+    #[test]
+    fn opening_a_v1_database_adds_the_two_plan_columns_without_losing_rows() {
+        let dir = TempDir::new("migrate-v1");
+        let path = dir.db_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        // The schema exactly as version 1 shipped it: no `what_it_does` and
+        // no `expected_result`.
+        let v1_schema = r#"
+CREATE TABLE tasks (
+    id                  TEXT PRIMARY KEY,
+    title               TEXT NOT NULL,
+    user_input          TEXT NOT NULL DEFAULT '',
+    task_prompt         TEXT NOT NULL DEFAULT '',
+    cron_expr           TEXT NOT NULL,
+    schedule_human_zh   TEXT NOT NULL DEFAULT '',
+    schedule_human_en   TEXT NOT NULL DEFAULT '',
+    output_mode         TEXT NOT NULL DEFAULT 'table',
+    icon_type           TEXT NOT NULL DEFAULT 'amber',
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    webhook_enabled     INTEGER NOT NULL DEFAULT 0,
+    webhook_token       TEXT NOT NULL UNIQUE,
+    last_fired_minute   TEXT,
+    created_at          INTEGER NOT NULL,
+    updated_at          INTEGER NOT NULL
+);
+CREATE TABLE task_runs (
+    id              TEXT PRIMARY KEY,
+    task_id         TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    trigger_type    TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    started_at      INTEGER NOT NULL,
+    finished_at     INTEGER,
+    duration_ms     INTEGER,
+    result_type     TEXT,
+    result_payload  TEXT,
+    summary_line    TEXT
+);
+CREATE TABLE settings (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
+PRAGMA user_version = 1;
+"#;
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(v1_schema).unwrap();
+            conn.execute(
+                "INSERT INTO tasks (
+                    id, title, user_input, task_prompt, cron_expr,
+                    schedule_human_zh, schedule_human_en, output_mode, icon_type,
+                    enabled, webhook_enabled, webhook_token, created_at, updated_at
+                 ) VALUES (
+                    'old-task', '每日油价', '每天十点查油价', '查油价', '0 10 * * *',
+                    '每天 上午 10:00', 'Daily at 10:00', 'table', 'amber',
+                    1, 0, 'old-token', 1, 1
+                 )",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO task_runs (
+                    id, task_id, trigger_type, status, started_at, result_type,
+                    result_payload, summary_line
+                 ) VALUES (
+                    'old-run', 'old-task', 'schedule', 'success', 5, 'table',
+                    '{}', '共 1 行数据'
+                 )",
+                [],
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).expect("the v1 database opens");
+        let version: i64 = db
+            .connection()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+
+        // The pre-existing task survived untouched, and the new columns read
+        // back as empty strings rather than NULLs.
+        let task = db.get_task("old-task").unwrap().expect("the old task");
+        assert_eq!(task.title, "每日油价");
+        assert_eq!(task.user_input, "每天十点查油价");
+        assert_eq!(task.task_prompt, "查油价");
+        assert_eq!(task.cron_expr, "0 10 * * *");
+        assert_eq!(task.what_it_does, "");
+        assert_eq!(task.expected_result, "");
+        assert!(
+            db.get_run_detail("old-run")
+                .unwrap()
+                .expect("the old run")
+                .result_payload
+                .is_some()
+        );
+
+        // Its history still lists, and a new task can carry the plan.
+        assert_eq!(db.list_tasks().unwrap().len(), 1);
+        let created = db.create_task(&sample_draft(), "查油价").unwrap();
+        assert_eq!(created.what_it_does, sample_draft().summary_human);
+        assert_eq!(created.expected_result, sample_draft().expected_result);
+
+        // Reopening the migrated database is a no-op.
+        let path = db.path().to_path_buf();
+        drop(db);
+        let reopened = Db::open(&path).unwrap();
+        let version: i64 = reopened
+            .connection()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(
+            reopened.get_task("old-task").unwrap().unwrap().what_it_does,
+            ""
+        );
     }
 
     #[test]

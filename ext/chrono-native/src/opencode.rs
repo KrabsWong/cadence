@@ -22,7 +22,7 @@
 //! and the rest wait in a first-in-first-out queue on background threads.
 //!
 //! The command shape is always `<opencode> run --model <model> <prompt>`,
-//! run with a timeout (60 seconds for intent work, 300 for task executions).
+//! run with a timeout (60 seconds for intent work, 1800 for task executions).
 //! Nothing here opens the database directly; the execution engine is handed
 //! the database path so background workers can record their runs.
 
@@ -51,7 +51,7 @@ pub const RESULT_END: &str = "<<<CHRONO_RESULT_END>>>";
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long one task execution may take before it is stopped.
-pub const DEFAULT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(300);
+pub const DEFAULT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(1800);
 
 /// How many task executions run at the same time.
 pub const MAX_CONCURRENT_EXECUTIONS: usize = 2;
@@ -83,9 +83,14 @@ pub struct IntentDraft {
     /// The instruction handed to OpenCode when the task fires.
     #[serde(alias = "task_prompt")]
     pub task_prompt: String,
-    /// A one-line plain-language summary of what the task does.
+    /// What the task will do, written for the user to check before
+    /// confirming. Two to six sentences; never a single compressed line.
     #[serde(alias = "summary_human")]
     pub summary_human: String,
+    /// What the task will deliver, written for the user to check before
+    /// confirming: the final shape, its core parts and the scope it covers.
+    #[serde(alias = "expected_result")]
+    pub expected_result: String,
     /// `table`, `report`, or `summary`.
     #[serde(alias = "output_mode")]
     pub output_mode: String,
@@ -104,6 +109,7 @@ impl IntentDraft {
         self.schedule_human_en = self.schedule_human_en.trim().to_owned();
         self.task_prompt = self.task_prompt.trim().to_owned();
         self.summary_human = self.summary_human.trim().to_owned();
+        self.expected_result = self.expected_result.trim().to_owned();
         self.output_mode =
             normalize_choice(&self.output_mode, &["table", "report", "summary"], "table");
         self.icon_type = normalize_choice(&self.icon_type, &["amber", "sage", "slate"], "amber");
@@ -210,15 +216,30 @@ pub fn parse_prompt(user_input: &str, locale: &str) -> String {
              for `table`, lock exact 2–4 short column names, state what homogeneous items belong in rows, and state \
              that forecasts/summaries/remarks go in `note` (never as extra rows or wide text columns); \
              for `report`, lock exact section headings and up to 3 key metric names.\n\
-             - summaryHuman: one plain sentence about what the task does, with no words like cron, JSON, prompt or API\n\
+             - summaryHuman: the task's “what it does”, written for the user to check before confirming, in their \
+             language, with no developer words such as cron, JSON, prompt, API, field or markdown. Say what will be \
+             collected or processed, which metrics and which time window it covers, and the steps in order. Write 2 \
+             to 6 complete sentences; line breaks are welcome, never squeeze it into one vague line.\n\
+             - expectedResult: the task's “expected result”, written for the user to check before confirming, in \
+             their language. Say the final deliverable's form (a table, a short brief, a checklist…), which core \
+             parts it contains (number them ①②③ when there are several), and the scope and length boundaries \
+             (row count, section count, time range, caveats). No developer words either.\n\
              - outputMode: exactly one of table (data compared row by row), report (a longer analysis) or summary (a short answer)\n\
              - iconType: exactly one of amber, sage or slate\n\
+             \n\
+             Hard rules (never break them):\n\
+             1. Only add, never drop. When the user's sentence is short, actively polish it and fill in a reasonable \
+             scope and a clear delivery structure. When the user gives a detailed, long request (specific metrics, \
+             targets, time windows, data sources, definition boundaries, disclaimers, command paths and so on), keep \
+             100% of it and organize it clearly — never compress it into a vague one-liner and never lose a detail.\n\
+             2. summaryHuman and expectedResult are exactly the two parts the user reads to check the plan: plain, \
+             complete language only. Never mention JSON, field names, prompts, APIs, cron or markdown syntax there.\n\
              \n\
              Answer exactly in this shape:\n\
              {RESULT_START}\n\
              {{ \"title\": \"...\", \"cronExpr\": \"0 10 * * *\", \"scheduleHumanZh\": \"...\", \
              \"scheduleHumanEn\": \"...\", \"taskPrompt\": \"...\", \"summaryHuman\": \"...\", \
-             \"outputMode\": \"table\", \"iconType\": \"amber\" }}\n\
+             \"expectedResult\": \"...\", \"outputMode\": \"table\", \"iconType\": \"amber\" }}\n\
              {RESULT_END}\n\
              \n\
              The user's description:\n\
@@ -238,15 +259,24 @@ pub fn parse_prompt(user_input: &str, locale: &str) -> String {
              明确查询对象、数据口径、执行步骤，并**锁定固定输出结构**以保证每次执行结果稳定：\
              若 outputMode 为 table，必须在 taskPrompt 中明确写死 2～4 个简短固定列名、说明每行只放同类主数据，并明确把调价预告/总结/备注放进 note 而不是塞成表格行或长文本列；\
              若 outputMode 为 report，必须在 taskPrompt 中明确写死固定的小节标题清单与核心指标名称。\n\
-             - summaryHuman：一句话说明任务会做什么，不要出现 cron、JSON、prompt、接口这类技术词\n\
+             - summaryHuman：任务的「执行内容」，面向用户核对，使用用户语言，不要出现 cron、JSON、prompt、接口、字段、markdown 这类研发黑话。\
+             写清会采集或处理什么、覆盖哪些指标与时间窗口、按什么步骤执行；用 2～6 句完整的话写出来，可以换行，绝不要压成一句笼统的话。\n\
+             - expectedResult：任务的「预期产出」，面向用户核对，使用用户语言。\
+             写清最终交付形式（一张表、一份简报、一份清单……）、包含哪几个核心部分（有多项时用 ①②③ 编号），以及口径与篇幅边界（行数、小节数、时间范围、免责声明等）。同样不要出现研发黑话。\n\
              - outputMode：只能是 table（适合逐行对比的数据）、report（适合长文分析）或 summary（适合简短结论）之一\n\
              - iconType：只能是 amber、sage 或 slate 之一\n\
+             \n\
+             两条硬规则（绝不可违背）：\n\
+             1. 只增不减、绝不吞细节。用户给的是短句时，要主动润色，补全合理范围与清晰的交付结构；\
+             用户给的是详细长需求（含具体指标、标的、时间窗口、数据源、口径边界、免责声明、命令路径等）时，必须 100% 完整保留并清晰梳理，绝不压缩成笼统的一句话，也绝不丢掉任何一个细节。\n\
+             2. summaryHuman 与 expectedResult 就是用户核对方案时读到的两段话，只能用朴素、完整的话来写。\
+             这两段里绝不能出现 JSON、字段名、prompt、接口、cron、markdown 语法等研发黑话。\n\
              \n\
              请严格按下面的格式输出：\n\
              {RESULT_START}\n\
              {{ \"title\": \"...\", \"cronExpr\": \"0 10 * * *\", \"scheduleHumanZh\": \"...\", \
              \"scheduleHumanEn\": \"...\", \"taskPrompt\": \"...\", \"summaryHuman\": \"...\", \
-             \"outputMode\": \"table\", \"iconType\": \"amber\" }}\n\
+             \"expectedResult\": \"...\", \"outputMode\": \"table\", \"iconType\": \"amber\" }}\n\
              {RESULT_END}\n\
              \n\
              用户的描述：\n\
@@ -269,7 +299,15 @@ pub fn refine_prompt(previous: &IntentDraft, feedback: &str, locale: &str) -> St
              Rules:\n\
              - Keep every part the user did not ask to change exactly as it is.\n\
              - Apply the feedback only where it matters (time, scope, what to look up, presentation).\n\
-             - When the feedback adds or changes content, update taskPrompt and summaryHuman to match.\n\
+             - When the feedback adds or changes content, update taskPrompt, summaryHuman and expectedResult to match.\n\
+             - Only add, never drop: keep every metric, target, time window, data source, definition boundary, \
+             disclaimer and command path the draft already carries, and organize it clearly instead of shortening it.\n\
+             - summaryHuman stays the plain “what it does” the user checks: what is collected or processed, which \
+             metrics and time window, and the steps in order; 2 to 6 complete sentences, never one vague line.\n\
+             - expectedResult stays the plain “expected result” the user checks: the deliverable's form, its core \
+             parts (number them ①②③ when there are several) and the scope and length boundaries.\n\
+             - Never mention JSON, field names, prompts, APIs, cron or markdown syntax inside summaryHuman or \
+             expectedResult.\n\
              - Keep cronExpr the same unless the user changed the timing.\n\
              - scheduleHumanZh, scheduleHumanEn, outputMode and iconType must always be present and consistent \
              with the rest of the draft.\n\
@@ -278,7 +316,7 @@ pub fn refine_prompt(previous: &IntentDraft, feedback: &str, locale: &str) -> St
              {RESULT_START}\n\
              {{ \"title\": \"...\", \"cronExpr\": \"...\", \"scheduleHumanZh\": \"...\", \
              \"scheduleHumanEn\": \"...\", \"taskPrompt\": \"...\", \"summaryHuman\": \"...\", \
-             \"outputMode\": \"table\", \"iconType\": \"amber\" }}\n\
+             \"expectedResult\": \"...\", \"outputMode\": \"table\", \"iconType\": \"amber\" }}\n\
              {RESULT_END}\n\
              \n\
              The current draft:\n\
@@ -295,7 +333,11 @@ pub fn refine_prompt(previous: &IntentDraft, feedback: &str, locale: &str) -> St
              规则：\n\
              - 用户没有要求改变的部分，保持原样。\n\
              - 只按补充意见调整相关字段（时间、范围、要查询的内容、呈现方式等）。\n\
-             - 补充意见丰富了执行内容时，同步更新 taskPrompt 和 summaryHuman。\n\
+             - 补充意见丰富了执行内容时，同步更新 taskPrompt、summaryHuman 与 expectedResult。\n\
+             - 只增不减：草稿里已有的指标、标的、时间窗口、数据源、口径边界、免责声明和命令路径都要原样保留并梳理清楚，绝不为了简短而删减。\n\
+             - summaryHuman 仍然是给用户核对的「执行内容」：写清采集或处理什么、覆盖哪些指标与时间窗口、按什么步骤执行；用 2～6 句完整的话，绝不要压成一句笼统的话。\n\
+             - expectedResult 仍然是给用户核对的「预期产出」：写清交付形式、包含哪几个核心部分（有多项时用 ①②③ 编号）以及口径与篇幅边界。\n\
+             - summaryHuman 与 expectedResult 里绝不能出现 JSON、字段名、prompt、接口、cron、markdown 语法等研发黑话。\n\
              - 用户没有提到时间时，保持原来的 cronExpr 不变。\n\
              - scheduleHumanZh、scheduleHumanEn、outputMode、iconType 每次都要给出，并与草稿其他部分保持一致。\n\
              \n\
@@ -303,7 +345,7 @@ pub fn refine_prompt(previous: &IntentDraft, feedback: &str, locale: &str) -> St
              {RESULT_START}\n\
              {{ \"title\": \"...\", \"cronExpr\": \"...\", \"scheduleHumanZh\": \"...\", \
              \"scheduleHumanEn\": \"...\", \"taskPrompt\": \"...\", \"summaryHuman\": \"...\", \
-             \"outputMode\": \"table\", \"iconType\": \"amber\" }}\n\
+             \"expectedResult\": \"...\", \"outputMode\": \"table\", \"iconType\": \"amber\" }}\n\
              {RESULT_END}\n\
              \n\
              当前草稿：\n\
@@ -2010,6 +2052,7 @@ mod tests {
             schedule_human_en: "Daily at 10:00".to_owned(),
             task_prompt: "获取深圳、杭州两地当日最新油价".to_owned(),
             summary_human: "获取两地油价并按标号整理".to_owned(),
+            expected_result: "一张按城市与油品标号逐行对比的价格表，并附一句整体走势说明".to_owned(),
             output_mode: "table".to_owned(),
             icon_type: "amber".to_owned(),
         }
@@ -2024,6 +2067,7 @@ mod tests {
   "scheduleHumanEn": "Daily at 10:00",
   "taskPrompt": "获取深圳、杭州两地当日最新油价",
   "summaryHuman": "获取两地油价并按标号整理",
+  "expectedResult": "一张按城市与油品标号逐行对比的价格表，并附一句整体走势说明",
   "outputMode": "table",
   "iconType": "amber"
 }
@@ -2037,12 +2081,21 @@ mod tests {
         assert!(zh.contains("每天早上十点查油价"));
         assert!(zh.contains("cronExpr"));
         assert!(zh.contains("scheduleHumanZh"));
+        assert!(zh.contains("expectedResult"));
+        assert!(zh.contains("summaryHuman"));
         assert!(zh.contains("outputMode"));
+        // The two hard rules that keep the user's details intact.
+        assert!(zh.contains("只增不减、绝不吞细节"));
+        assert!(zh.contains("预期产出"));
+        assert!(zh.contains("研发黑话"));
 
         let en = parse_prompt("every day at ten, fuel prices", "en-US");
         assert!(en.contains(RESULT_START));
         assert!(en.contains("every day at ten, fuel prices"));
         assert!(en.contains("cronExpr"));
+        assert!(en.contains("expectedResult"));
+        assert!(en.contains("Only add, never drop"));
+        assert!(en.contains("expected result"));
 
         let draft = sample_draft();
         let refined_zh = refine_prompt(&draft, "改成每个工作日九点半", "zh-CN");
@@ -2050,10 +2103,31 @@ mod tests {
         assert!(refined_zh.contains(&draft.title));
         assert!(refined_zh.contains("0 10 * * *"));
         assert!(refined_zh.contains("改成每个工作日九点半"));
+        assert!(refined_zh.contains("expectedResult"));
+        assert!(refined_zh.contains("只增不减"));
 
         let refined_en = refine_prompt(&draft, "make it weekdays at 9:30", "en");
         assert!(refined_en.contains("make it weekdays at 9:30"));
         assert!(refined_en.contains(&draft.cron_expr));
+        assert!(refined_en.contains("expectedResult"));
+        assert!(refined_en.contains("Only add, never drop"));
+    }
+
+    #[test]
+    fn a_long_detailed_request_reaches_the_agent_verbatim() {
+        // Every specific the user gave — metrics, targets, window, sources,
+        // caveats, paths — is carried into the prompt untouched.
+        let input = "每个交易日 15:05（北京时间）执行：\
+                     ① 采集 NVDA、AMD、TSM 收盘价与成交额；\
+                     ② 时间窗口为当日 09:30–16:00，缺失则跳过并注明；\
+                     ③ 数据源：NASDAQ 官网与 Ego Lite 浏览器；\
+                     ④ 口径以美元计价、未经复权；\
+                     ⑤ 结尾附免责声明；\
+                     ⑥ 命令路径 /usr/local/bin/opencode。";
+        let prompt = parse_prompt(input, "zh-CN");
+        assert!(prompt.contains(input));
+        assert!(prompt.contains("100% 完整保留"));
+        assert!(prompt.contains("绝不压缩成笼统的一句话"));
     }
 
     #[test]
@@ -2196,6 +2270,7 @@ mod tests {
   "scheduleHumanEn": "Weekdays at 09:30",
   "taskPrompt": "获取深圳、杭州、北京三地当日最新油价，按标号逐行整理",
   "summaryHuman": "获取三地油价并按标号整理",
+  "expectedResult": "① 三地分列的油价表 ② 一句涨跌说明 ③ 数据源与更新时间",
   "outputMode": "table",
   "iconType": "sage"
 }
@@ -2220,6 +2295,7 @@ mod tests {
         assert_eq!(draft.schedule_human_zh, "工作日 09:30");
         assert_eq!(draft.schedule_human_en, "Weekdays at 09:30");
         assert!(draft.task_prompt.contains("北京"));
+        assert!(draft.expected_result.contains("三地分列"));
         assert_eq!(draft.icon_type, "sage");
 
         let prompt = fs::read_to_string(&args_file).unwrap();
@@ -2572,6 +2648,7 @@ mod tests {
             output_mode: "table".to_owned(),
             icon_type: "amber".to_owned(),
             summary_human: "获取两地油价并按标号整理".to_owned(),
+            expected_result: "一张按城市与油品标号对比的价格表".to_owned(),
         }
     }
 

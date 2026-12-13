@@ -575,6 +575,7 @@ export default function TaskDetailView() {
         testID="detail-scroll"
         style={{ flex: 1 }}
         contentStyle={{ paddingHorizontal: 22, paddingTop: 12, paddingBottom: 28 }}
+        scrollbar={false}
       >
         <ResultCard
           loading={loading()}
@@ -720,7 +721,7 @@ function HistoryPanel(props: {
         </View>
       </View>
 
-      <Scroll testID="history-list" style={{ maxHeight: 280 }} contentStyle={{ padding: 6, gap: 2 }}>
+      <Scroll testID="history-list" style={{ maxHeight: 280 }} contentStyle={{ padding: 6, gap: 2 }} scrollbar={false}>
         <If when={props.runs.length === 0}>
           <View style={historyBlankStyle()}>
             <Text style={historyBlankTextStyle()}>{t("historyEmpty")}</Text>
@@ -1036,22 +1037,33 @@ function ReportResultView(props: { payload: string | null }) {
           <View style={{ gap: 14 }}>
             <If when={report().kpis.length > 0}>
               <View testID="report-kpis" style={kpiBandStyle()}>
-                <Each of={report().kpis} key="index">
-                  {(kpi, index) => (
-                    <View style={kpiCellStyle()}>
-                      <If when={index() > 0}>
-                        <View style={kpiDividerStyle()} />
+                <Each of={kpiRows(report().kpis)} key="index">
+                  {(row, rowIndex) => (
+                    <View style={{ gap: 12 }}>
+                      <If when={rowIndex() > 0}>
+                        <View style={kpiRowDividerStyle()} />
                       </If>
-                      <View style={kpiContentStyle(index() === 0)}>
-                        <Text style={kpiLabelStyle()}>{kpi().label}</Text>
-                        <View style={kpiValueRowStyle()}>
-                          <Text style={kpiValueStyle(kpi())}>{kpi().value}</Text>
-                          <If when={kpiTrendCaption(kpi().trend)}>
-                            {(trend) => (
-                              <Text style={kpiTrendStyle(kpi(), trend())}>{trend()}</Text>
-                            )}
-                          </If>
-                        </View>
+                      <View style={kpiRowStyle()}>
+                        <Each of={row()} key="index">
+                          {(kpi, colIndex) => (
+                            <View style={kpiCellStyle()}>
+                              <If when={colIndex() > 0}>
+                                <View style={kpiDividerStyle()} />
+                              </If>
+                              <View style={kpiContentStyle(colIndex() === 0)}>
+                                <Text style={kpiLabelStyle()}>{kpi().label}</Text>
+                                <View style={kpiValueRowStyle()}>
+                                  <Text style={kpiValueStyle(kpi())}>{kpi().value}</Text>
+                                  <If when={kpiTrendCaption(kpi().trend)}>
+                                    {(trend) => (
+                                      <Text style={kpiTrendStyle(kpi(), trend())}>{trend()}</Text>
+                                    )}
+                                  </If>
+                                </View>
+                              </View>
+                            </View>
+                          )}
+                        </Each>
                       </View>
                     </View>
                   )}
@@ -1464,15 +1476,38 @@ function tableCellTextStyle(numeric: boolean): TextStyle {
 
 /** One quiet band holds every headline number, with inset hairlines between
  *  the columns. */
+function kpiRows(kpis: ReportKpi[]): ReportKpi[][] {
+  const rows: ReportKpi[][] = [];
+  for (let i = 0; i < kpis.length; i += 2) {
+    rows.push(kpis.slice(i, i + 2));
+  }
+  return rows;
+}
+
 function kpiBandStyle(): ViewStyle {
   return {
-    flexDirection: "row",
-    alignItems: "stretch",
+    flexDirection: "column",
+    gap: 12,
     backgroundColor: palette().card,
     borderRadius: 8,
     paddingHorizontal: 14,
     paddingVertical: 12,
     marginBottom: 8,
+  };
+}
+
+function kpiRowStyle(): ViewStyle {
+  return {
+    flexDirection: "row",
+    alignItems: "stretch",
+  };
+}
+
+function kpiRowDividerStyle(): ViewStyle {
+  return {
+    height: 1,
+    flexShrink: 0,
+    backgroundColor: palette().divider,
   };
 }
 
@@ -1552,23 +1587,24 @@ function kpiValueStyle(kpi: ReportKpi): TextStyle {
     color = "#D97777";
   }
   return {
-    flexShrink: 1,
-    minWidth: 0,
+    flexShrink: 0,
     fontSize: typography.heading,
     lineHeight: lineHeights.heading,
     fontWeight: 600,
+    fontVariant: ["tabular-nums"],
     color,
     numberOfLines: 1,
   };
 }
 
-/** The delta sits on the number's own line, at its baseline, and never wraps
- *  onto a third line that would grow the whole band. */
+/** The delta sits on the number's own line, at its baseline, and yields
+ *  width first so the headline number itself is never truncated. */
 function kpiTrendStyle(kpi: ReportKpi, trend: string): TextStyle {
   let color = trend.trim().startsWith("-") ? "#D97777" : palette().accentText;
   if (kpiIsAlarming(kpi)) color = palette().warnText;
   return {
-    flexShrink: 0,
+    flexShrink: 1,
+    minWidth: 0,
     fontSize: typography.caption,
     lineHeight: lineHeights.caption,
     fontWeight: 500,
@@ -1650,7 +1686,7 @@ function noteTextStyle(): TextStyle {
   return {
     paddingTop: 12,
     fontSize: typography.caption,
-    lineHeight: lineHeights.caption,
+    lineHeight: 21,
     color: palette().textSecondary,
   };
 }

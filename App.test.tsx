@@ -10,6 +10,8 @@ function sampleTask(overrides: Record<string, unknown> = {}): Record<string, unk
     title: "深圳与杭州每日油价查询",
     userInput: "每天早上十点，把深圳和杭州的油价整理成一张表",
     taskPrompt: "查询深圳与杭州当日油价并整理成表格",
+    whatItDoes: "采集深圳、杭州两地当日最新的 92、95、98 号汽油价格，按油品标号逐行整理。",
+    expectedResult: "① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间",
     cronExpr: "0 10 * * *",
     scheduleHumanZh: "每天 上午 10:00",
     scheduleHumanEn: "Daily at 10:00",
@@ -120,7 +122,7 @@ function launch(
   installed = true,
   seedTasks: Array<Record<string, unknown>> = [],
   seedRuns: Array<Record<string, unknown>> = [],
-  options: { clock?: number } = {},
+  options: { clock?: number; draft?: Record<string, unknown> } = {},
 ) {
   let stored: Record<string, unknown> = {
     locale: "zh-CN",
@@ -141,8 +143,10 @@ function launch(
     scheduleHumanEn: "Daily at 10:00",
     taskPrompt: "查询深圳与杭州当日油价并整理成表格",
     summaryHuman: "获取深圳、杭州两地当日最新油价，按标号逐行整理",
+    expectedResult: "① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间",
     outputMode: "table",
     iconType: "amber",
+    ...(options.draft ?? {}),
   };
 
   let createdTasks: Array<Record<string, unknown>> = [...seedTasks];
@@ -226,6 +230,7 @@ function launch(
               scheduleHumanZh: "每天 下午 3:00",
               scheduleHumanEn: "Daily at 15:00",
               summaryHuman: `只保留 95 号汽油的当日价格（${feedback}）`,
+              expectedResult: "① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明",
             },
             errorMessage: null,
           });
@@ -240,6 +245,7 @@ function launch(
               scheduleHumanZh: "每天 下午 3:00",
               scheduleHumanEn: "Daily at 15:00",
               summaryHuman: `只保留 95 号汽油的当日价格（${feedback}）`,
+              expectedResult: "① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明",
             },
             errorMessage: null,
           };
@@ -259,6 +265,8 @@ function launch(
             title: current.title,
             userInput,
             taskPrompt: current.taskPrompt,
+            whatItDoes: current.summaryHuman,
+            expectedResult: current.expectedResult,
             cronExpr: current.cronExpr,
             scheduleHumanZh: current.scheduleHumanZh,
             scheduleHumanEn: current.scheduleHumanEn,
@@ -287,6 +295,8 @@ function launch(
               title: current.title,
               userInput,
               taskPrompt: current.taskPrompt,
+              whatItDoes: current.summaryHuman,
+              expectedResult: current.expectedResult,
               cronExpr: current.cronExpr,
               scheduleHumanZh: current.scheduleHumanZh,
               scheduleHumanEn: current.scheduleHumanEn,
@@ -401,7 +411,7 @@ test("the header button opens the composer", async () => {
 
   expect(app.shows("id:create-view")).toBe(true);
   expect(app.shows("id:task-list")).toBe(false);
-  expect(app.texts()).toContain("理解一下");
+  expect(app.texts()).toContain("下一步");
 });
 
 test("shows the OpenCode status at the top right of the title bar", async () => {
@@ -719,7 +729,8 @@ test("keeps a headline number and its delta on one line", async () => {
   expect(delta.x).toBeGreaterThan(value.x);
   expect(delta.y).toBeGreaterThanOrEqual(value.y - 1);
   expect(delta.y + delta.height).toBeLessThanOrEqual(value.y + value.height + 1);
-  expect(band.height).toBeLessThanOrEqual(84);
+  // Three KPIs wrap cleanly into a 2-column grid (2 rows) so values never truncate.
+  expect(band.height).toBeLessThanOrEqual(160);
 
   // The headline number is 17 points at 600, not a poster.
   const style = app.spanStyle("id:report-kpis >> text:3");
@@ -977,9 +988,11 @@ test("the detail settings sheet restates the routine and its next runs", async (
 
   const texts = app.texts();
   expect(texts).toContain("它在做什么");
-  // The sheet restates the routine in the user's own words, never the
-  // internal instruction handed to OpenCode.
-  expect(texts).toContain("每天早上十点，把深圳和杭州的油价整理成一张表");
+  // The sheet restates both halves of the confirmed plan, never the internal
+  // instruction handed to OpenCode.
+  expect(texts).toContain("采集深圳、杭州两地当日最新的 92、95、98 号汽油价格，按油品标号逐行整理。");
+  expect(texts).toContain("预期产出");
+  expect(texts).toContain("① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间");
   expect(texts).not.toContain("查询深圳与杭州当日油价并整理成表格");
   expect(texts).toContain("接下来 3 次触发");
   expect(texts).toContain("2026-01-05 09:30");
@@ -1007,6 +1020,16 @@ test("the detail settings sheet restates the routine and its next runs", async (
   expect(whatItDoes.y).toBeGreaterThanOrEqual(middle.y);
   expect(whatItDoes.y + whatItDoes.height).toBeLessThanOrEqual(middle.y + middle.height);
 
+  // The expected result sits right below, inside the same scrolling middle,
+  // fully readable and never pushing the footer out of the sheet.
+  const expected = app.layout("text:① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间");
+  if (expected === null) {
+    throw new Error("the sheet's expected result did not lay out");
+  }
+  expect(expected.clipped).toBe(false);
+  expect(expected.y).toBeGreaterThanOrEqual(middle.y);
+  expect(expected.y + expected.height).toBeLessThanOrEqual(middle.y + middle.height);
+
   await app.press("id:detail-settings-close");
   await app.waitUntil(() => !app.shows("id:detail-settings-sheet"));
 });
@@ -1016,7 +1039,14 @@ test("the settings sheet never grows past the window with long words", async () 
   const longPrompt = "note: 以下是内部执行指令，绝不该出现在界面上。".repeat(60);
   const app = await launch(
     true,
-    [sampleTask({ userInput: longInput, taskPrompt: longPrompt })],
+    [
+      sampleTask({
+        userInput: longInput,
+        taskPrompt: longPrompt,
+        whatItDoes: longInput,
+        expectedResult: longInput,
+      }),
+    ],
     [sampleRun()],
   );
   await app.wait(100);
@@ -1026,8 +1056,9 @@ test("the settings sheet never grows past the window with long words", async () 
   await app.press("id:detail-more");
   await app.waitFor("id:detail-settings-scroll");
 
-  // The internal prompt never surfaces, and the capped sheet keeps both its
-  // header and its footer on screen.
+  // Both halves of the plan are in the sheet, and the internal prompt never
+  // surfaces. The capped sheet keeps its header and its footer on screen.
+  expect(app.texts().join(" ")).toContain("预期产出");
   expect(app.texts().join(" ")).not.toContain("note: 以下是内部执行指令");
   const sheet = app.layout("id:detail-settings-sheet");
   if (sheet === null) throw new Error("the settings sheet did not lay out");
@@ -1093,7 +1124,7 @@ test("turns the external quick link on and resets it", async () => {
   await app.waitUntil(() => app.texts().includes("已生成新的快捷链接，旧链接不再有效"));
 });
 
-test("renames a routine in place from the edit dialog", async () => {
+test("edits a routine's name and plan in place from the edit dialog", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
@@ -1105,12 +1136,22 @@ test("renames a routine in place from the edit dialog", async () => {
 
   await app.waitFor("id:edit-task-dialog");
   // The settings sheet tucks itself away and the dialog starts from the
-  // routine's own name.
+  // routine's own name and both halves of its plan, all directly editable.
   expect(app.shows("id:detail-settings-sheet")).toBe(false);
   expect(app.value("id:edit-title-input")).toBe("深圳与杭州每日油价查询");
+  expect(app.value("id:edit-what-it-does-input")).toBe(
+    "采集深圳、杭州两地当日最新的 92、95、98 号汽油价格，按油品标号逐行整理。",
+  );
+  expect(app.value("id:edit-expected-result-input")).toBe(
+    "① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间",
+  );
 
   await app.clear("id:edit-title-input");
   await app.type("id:edit-title-input", "每日油价速览");
+  await app.clear("id:edit-what-it-does-input");
+  await app.type("id:edit-what-it-does-input", "只整理深圳当天的 95 号汽油价格");
+  await app.clear("id:edit-expected-result-input");
+  await app.type("id:edit-expected-result-input", "一行价格，加一句涨跌说明");
   await app.press("id:edit-save");
   await app.waitUntil(() => !app.shows("id:edit-task-dialog"));
 
@@ -1118,6 +1159,12 @@ test("renames a routine in place from the edit dialog", async () => {
   expect(texts).toContain("已更新「每日油价速览」");
   expect(texts).toContain("每日油价速览");
   expect(app.shows("id:task-detail")).toBe(true);
+
+  // The rewritten plan reaches the detail sheet after saving.
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-settings-sheet");
+  expect(app.texts()).toContain("只整理深圳当天的 95 号汽油价格");
+  expect(app.texts()).toContain("一行价格，加一句涨跌说明");
 });
 
 test("re-understands an edit in one sentence and saves it", async () => {
@@ -1137,10 +1184,15 @@ test("re-understands an edit in one sentence and saves it", async () => {
     () => app.value("id:edit-title-input") === "深圳与杭州每日油价查询（已调整）",
   );
 
-  // The preview follows the re-understood plan before anything is saved.
+  // The editable fields follow the re-understood plan before anything is saved.
   const refined = app.texts();
   expect(refined).toContain("每天 下午 3:00");
-  expect(refined).toContain("只保留 95 号汽油的当日价格（改成每天下午三点）");
+  expect(app.value("id:edit-what-it-does-input")).toBe(
+    "只保留 95 号汽油的当日价格（改成每天下午三点）",
+  );
+  expect(app.value("id:edit-expected-result-input")).toBe(
+    "① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明",
+  );
 
   await app.press("id:edit-save");
   await app.waitUntil(() => !app.shows("id:edit-task-dialog"));
@@ -1202,7 +1254,7 @@ test("opens the About dialog from the settings row", async () => {
   const texts = app.texts();
   expect(texts).toContain("如期");
   expect(texts).toContain("Cadence");
-  expect(texts).toContain("v1.0.0");
+  expect(texts).toContain("v0.0.1");
   expect(texts).toContain("依赖的开源项目");
   expect(texts).toContain("原生桌面应用框架");
   expect(texts).toContain("本地智能理解与执行引擎");
@@ -1259,74 +1311,100 @@ test("switching the language updates the interface", async () => {
   expect(texts).toContain("English");
 });
 
-test("turns a sample sentence into a confirmation card", async () => {
+test("the two-step form creates a routine from a filled plan", async () => {
   const app = await launch();
   await app.wait(100);
   await app.press("新建");
 
-  expect(app.texts()).toContain("理解一下");
+  // Step one is three plain fields on the canvas, with one next action.
+  expect(app.shows("id:create-step-form")).toBe(true);
+  expect(app.shows("id:create-step-review")).toBe(false);
+  expect(app.texts()).toContain("任务名称（可选）");
+  expect(app.texts()).toContain("预期产出（可选）");
+  expect(app.value("id:create-title-input")).toBe("");
 
+  await app.type("id:create-title-input", "每日油价速览");
   await app.type("id:create-input", "每天早上十点，把深圳和杭州的汽油价格整理成一张表");
+  await app.type("id:create-expected-input", "一张对比表，附一句涨跌说明");
   expect(app.value("id:create-input")).toContain("汽油");
-  expect(app.shows("id:intent-card")).toBe(false);
 
-  await app.press("理解一下");
-  await app.waitFor("id:intent-card");
+  await app.press("id:create-submit");
+  await app.waitFor("id:create-step-review");
 
-  const texts = app.texts();
-  expect(texts).toContain("深圳与杭州每日油价查询");
-  expect(texts).toContain("每天 上午 10:00");
-  expect(texts).toContain("获取深圳、杭州两地当日最新油价，按标号逐行整理");
-  expect(texts).toContain("表格");
+  // Step two replaces the large inputs with the recognised, editable plan.
+  expect(app.shows("id:create-step-form")).toBe(false);
+  expect(app.texts()).toContain("每天 上午 10:00");
+  expect(app.value("id:intent-title-input")).toBe("每日油价速览");
+  expect(app.value("id:intent-what-it-does")).toContain("获取深圳、杭州两地当日最新油价");
+  expect(app.value("id:intent-expected-result")).toContain("一张两地油价对比表");
 
-  // The card is a quiet plan, not a conversation: no header band and no round.
-  expect(texts).not.toContain("先看看这样安排对不对");
-  expect(texts).not.toContain("第 1 轮");
-  expect(app.shows("id:round-badge")).toBe(false);
+  // The fields are edited in place, then the routine is created directly.
+  await app.clear("id:intent-what-it-does");
+  await app.type("id:intent-what-it-does", "只整理深圳当天的 95 号汽油价格");
+  await app.clear("id:intent-expected-result");
+  await app.type("id:intent-expected-result", "一行价格，加一句涨跌说明");
+  await app.press("id:confirm-create");
+  await app.waitFor("id:task-list");
 
-  // The plan is described in words: the internal rule never reaches the card.
-  expect(texts).not.toContain("0 10 * * *");
-  expect(texts.join(" ")).not.toContain("* *");
+  expect(app.texts()).toContain("已创建，到时候会自动完成");
+  expect(app.texts()).toContain("每日油价速览");
+  expect(app.shows("id:create-view")).toBe(false);
+
+  // The edited plan reached the routine's own detail sheet.
+  await app.press("id:task-card-task-1");
+  await app.waitFor("id:task-detail");
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-settings-sheet");
+  const sheet = app.texts();
+  expect(sheet).toContain("只整理深圳当天的 95 号汽油价格");
+  expect(sheet).toContain("一行价格，加一句涨跌说明");
 });
 
-test("refining the plan updates the draft in place", async () => {
+test("step two can go back to the first step without losing the answers", async () => {
+  const app = await launch();
+  await app.wait(100);
+  await app.press("新建");
+
+  await app.type("id:create-title-input", "每日油价速览");
+  await app.type("id:create-input", "每天早上十点，把深圳和杭州的汽油价格整理成一张表");
+  await app.type("id:create-expected-input", "一张对比表，附一句涨跌说明");
+  await app.press("id:create-submit");
+  await app.waitFor("id:create-step-review");
+
+  await app.press("id:create-back-step");
+  await app.waitFor("id:create-step-form");
+
+  // Back on step one, every answer is exactly where it was left.
+  expect(app.shows("id:create-step-review")).toBe(false);
+  expect(app.value("id:create-title-input")).toBe("每日油价速览");
+  expect(app.value("id:create-input")).toContain("深圳和杭州的汽油价格");
+  expect(app.value("id:create-expected-input")).toBe("一张对比表，附一句涨跌说明");
+
+  // Continuing again returns to the same editable plan.
+  await app.press("id:create-submit");
+  await app.waitFor("id:create-step-review");
+  expect(app.value("id:intent-title-input")).toBe("每日油价速览");
+});
+
+test("re-planning from step two recalculates the time and keeps the fields editable", async () => {
   const app = await launch();
   await app.wait(100);
   await app.press("新建");
   await app.type("id:create-input", "每个工作日九点半写美股简报");
-  await app.press("理解一下");
-  await app.waitFor("id:intent-card");
+  await app.press("id:create-submit");
+  await app.waitFor("id:create-step-review");
 
   await app.type("id:refine-input", "换成下午三点");
-  await app.press("调整");
-  await app.waitFor("text:深圳与杭州每日油价查询（已调整）");
+  await app.press("id:refine-action");
+  await app.waitUntil(() => app.texts().includes("每天 下午 3:00"));
 
-  const texts = app.texts();
-  expect(texts).toContain("每天 下午 3:00");
-  expect(texts).toContain("只保留 95 号汽油的当日价格（换成下午三点）");
-  // Refining never adds a conversational round band.
-  expect(texts).not.toContain("第 2 轮");
-});
-
-test("confirming creates the task and returns to the task board", async () => {
-  const app = await launch();
-  await app.wait(100);
-  await app.press("新建");
-  await app.type("id:create-input", "每天九点同步工作区目录");
-  await app.press("理解一下");
-  await app.waitFor("id:intent-card");
-
-  await app.press("确认并创建");
-  await app.waitFor("id:task-list");
-
-  const texts = app.texts();
-  expect(texts).toContain("已创建，到时候会自动完成");
-  expect(texts).toContain("深圳与杭州每日油价查询");
-  expect(app.shows("id:intent-card")).toBe(false);
-  expect(app.shows("id:create-view")).toBe(false);
-
-  // The next visit starts clean, with the draft and the sentence cleared.
-  await app.press("新建");
-  expect(app.shows("id:intent-card")).toBe(false);
-  expect(app.value("id:create-input")).toBe("");
+  // The recalculated plan lands in the same editable fields, never a bubble.
+  expect(app.value("id:intent-title-input")).toBe("深圳与杭州每日油价查询（已调整）");
+  expect(app.value("id:intent-what-it-does")).toBe(
+    "只保留 95 号汽油的当日价格（换成下午三点）",
+  );
+  expect(app.value("id:intent-expected-result")).toBe(
+    "① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明",
+  );
+  expect(app.shows("id:create-step-form")).toBe(false);
 });

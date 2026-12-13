@@ -163,7 +163,7 @@ function ModelPicker() {
           placeholderColor: palette().textTertiary,
         }}
       />
-      <Scroll style={{ maxHeight: 240 }}>
+      <Scroll style={{ maxHeight: 240 }} scrollbar={false}>
         <View style={{ gap: 2 }}>
           <If
             when={filteredModels().length > 0}

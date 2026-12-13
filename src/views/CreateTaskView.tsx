@@ -1,24 +1,23 @@
 /**
- * The natural-language composer: one sentence in, a confirmed routine out.
+ * The new-routine page: a quiet two-step form, not a conversation.
  *
- * The flow is deliberately narrow. The user writes (or picks) a sentence,
- * presses Understand, and reads a card that restates the plan in words —
- * never the schedule's internal rule. Feedback in the card refines the same
- * plan round by round, and one primary action turns it into a task.
+ * Step one asks for the three things a person actually knows — a name (if
+ * they have one), what needs doing, and what they hope to see. It sits
+ * straight on the canvas: labelled fields with no outer card, one primary
+ * action at the right.
  *
- * The composer sits straight on the canvas: the sentence is one recessed
- * `well` field with a hairline of its own, and the single action waits below
- * it, aligned to the right. Nothing wraps the input in a second surface, so
- * the page reads as one writing area. The confirmation below is the only
- * `card` on the page; inside it, inset hairlines separate the header band,
- * the recognised fields, the adjustment row and the final action.
+ * Step two restates the recognised schedule on a compact line, then hands
+ * the same fields back for direct editing instead of showing a read-only
+ * bubble. A light optional row can ask the engine to recalculate the time,
+ * but it never takes focus away from the form. One final action creates the
+ * routine.
  *
  * The component body runs once; every signal is read inside JSX so each
  * binding follows the store on its own.
  */
 
 import { Text, View, signal } from "nsh";
-import type { InputStyle, TextStyle, ViewStyle } from "nsh";
+import type { InputStyle, JSX, TextStyle, ViewStyle } from "nsh";
 import { Button, Input } from "nsh/base";
 import { t } from "nsh/i18n";
 import * as api from "../api/chrono";
@@ -45,21 +44,31 @@ function scheduleText(draft: TaskDraft): string {
   return chinese.length > 0 ? chinese : english;
 }
 
-/** `table`, `report` or `summary`, in the user's language. */
-function outputText(mode: string): string {
-  if (mode === "table") return t("outputTable");
-  if (mode === "report" || mode === "markdown") return t("outputReport");
-  return t("outputSummary");
+/** The internal instruction, kept in step when the user rewrites the plan. */
+function promptFromPlan(summary: string, expected: string): string {
+  if (expected.length === 0) return summary;
+  return `${summary}\n\n${t("createExpectedResult")}: ${expected}`;
 }
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 export default function CreateTaskView() {
-  const composer = signal("");
-  const feedback = signal("");
+  /** Step one's three answers, kept while step two is open. */
+  const nameInput = signal("");
+  const whatInput = signal("");
+  const expectedInput = signal("");
+
+  /** The recognised plan, edited directly on step two. */
   const draft = signal<TaskDraft | null>(null);
-  /** The sentence the current draft came from, kept for the final create. */
+  /** The sentence the draft came from, kept for the final create. */
   const understoodInput = signal("");
+  /** Whether the user has rewritten the name inside step two. */
+  const titleTouched = signal(false);
+  /** The plan as the engine first returned it, to notice manual edits. */
+  const baseSummary = signal("");
+  const baseExpected = signal("");
+
+  const feedback = signal("");
   const parsing = signal(false);
   const refining = signal(false);
   const creating = signal(false);
@@ -89,20 +98,58 @@ export default function CreateTaskView() {
     return sec > 0 ? `${glyph} ${clean} ${sec}s` : `${glyph} ${clean}`;
   }
 
-  async function understand(): Promise<void> {
-    const text = composer().trim();
-    if (text.length === 0) {
-      notice.set(t("understandNeedsInput"));
+  /** Joins the filled fields into one clear description for the engine. */
+  function composedInput(): string {
+    const segments: string[] = [];
+    const name = nameInput().trim();
+    if (name.length > 0) segments.push(`${t("intentNameLabel")}: ${name}`);
+    segments.push(`${t("createWhatItDoes")}: ${whatInput().trim()}`);
+    const expected = expectedInput().trim();
+    if (expected.length > 0) {
+      segments.push(`${t("createExpectedResult")}: ${expected}`);
+    }
+    return segments.join("\n");
+  }
+
+  /** Takes the engine's answer, honouring a name the user already wrote. */
+  function acceptDraft(next: TaskDraft, keepCurrentTitle: boolean): void {
+    const resolved: TaskDraft = { ...next };
+    const typedName = nameInput().trim();
+    if (typedName.length > 0 && !keepCurrentTitle) resolved.title = typedName;
+    if (keepCurrentTitle) {
+      const current = draft();
+      if (current !== null && current.title.trim().length > 0) {
+        resolved.title = current.title.trim();
+      }
+    }
+    if ((resolved.summaryHuman ?? "").trim().length === 0) {
+      resolved.summaryHuman = whatInput().trim();
+    }
+    if ((resolved.expectedResult ?? "").trim().length === 0) {
+      resolved.expectedResult = expectedInput().trim();
+    }
+    draft.set(resolved);
+    baseSummary.set((resolved.summaryHuman ?? "").trim());
+    baseExpected.set((resolved.expectedResult ?? "").trim());
+  }
+
+  async function goToReview(): Promise<void> {
+    if (parsing()) return;
+    const what = whatInput().trim();
+    if (what.length === 0) {
+      notice.set(t("createNeedsInput"));
       return;
     }
+    const text = composedInput();
     parsing.set(true);
     notice.set(null);
     const stopTimer = startTimer();
     try {
       const result = await api.parseIntent(text, localeTag());
       if (result.ok && result.draft !== null) {
-        draft.set(result.draft);
+        acceptDraft(result.draft, false);
         understoodInput.set(text);
+        titleTouched.set(false);
         feedback.set("");
       } else {
         notice.set(result.errorMessage || t("createFailed"));
@@ -115,7 +162,21 @@ export default function CreateTaskView() {
     }
   }
 
-  async function refine(): Promise<void> {
+  /** Returns to step one with everything the user typed still in place. */
+  function backToEdit(): void {
+    if (parsing() || refining() || creating()) return;
+    notice.set(null);
+    feedback.set("");
+    draft.set(null);
+  }
+
+  function updateDraft(patch: Partial<TaskDraft>): void {
+    const current = draft();
+    if (current === null) return;
+    draft.set({ ...current, ...patch });
+  }
+
+  async function reparse(): Promise<void> {
     const current = draft();
     if (current === null || refining()) return;
     const text = feedback().trim();
@@ -123,13 +184,20 @@ export default function CreateTaskView() {
       notice.set(t("refineNeedsFeedback"));
       return;
     }
+    const base: TaskDraft = {
+      ...current,
+      title: current.title.trim().length > 0 ? current.title : nameInput().trim(),
+    };
     refining.set(true);
     notice.set(null);
     const stopTimer = startTimer();
     try {
-      const result = await api.refineIntent(current, text, localeTag());
+      const result = await api.refineIntent(base, text, localeTag());
       if (result.ok && result.draft !== null) {
-        draft.set(result.draft);
+        // A name the user wrote themselves stays theirs; otherwise the
+        // recalculated plan may rename the routine.
+        const keepTitle = titleTouched() || nameInput().trim().length > 0;
+        acceptDraft(result.draft, keepTitle);
         feedback.set("");
       } else {
         notice.set(result.errorMessage || t("createFailed"));
@@ -145,16 +213,39 @@ export default function CreateTaskView() {
   async function confirm(): Promise<void> {
     const current = draft();
     if (current === null || creating()) return;
+    const summary = (current.summaryHuman ?? "").trim();
+    if (summary.length === 0) {
+      notice.set(t("createNeedsInput"));
+      return;
+    }
+    const expected = (current.expectedResult ?? "").trim();
+    const nextDraft: TaskDraft = {
+      ...current,
+      title: current.title.trim(),
+      summaryHuman: summary,
+      expectedResult: expected,
+    };
+    // Only a hand-edited plan rewrites the internal instruction; otherwise
+    // the engine's own wording is left untouched.
+    if (summary !== baseSummary() || expected !== baseExpected()) {
+      nextDraft.taskPrompt = promptFromPlan(summary, expected);
+    }
+
     creating.set(true);
     notice.set(null);
     try {
-      const result = await api.createTask(current, understoodInput());
+      const result = await api.createTask(nextDraft, understoodInput());
       if (result.ok) {
         await refreshTasks();
         draft.set(null);
-        composer.set("");
+        nameInput.set("");
+        whatInput.set("");
+        expectedInput.set("");
         feedback.set("");
         understoodInput.set("");
+        baseSummary.set("");
+        baseExpected.set("");
+        titleTouched.set(false);
         showToast(t("taskCreated"));
         setActiveTab("tasks");
       } else {
@@ -168,86 +259,158 @@ export default function CreateTaskView() {
   }
 
   return (
-    <View testID="create-view" style={{ gap: 14, paddingTop: 4, paddingBottom: 28 }}>
-      <View style={composerBlockStyle()}>
-        <Input
-          testID="create-input"
-          value={composer()}
-          placeholder={t("createComposerPlaceholder")}
-          accessibilityLabel={t("createComposerLabel")}
-          multiline
-          onChange={(event) => composer.set(event.value)}
-          style={composerStyle()}
-        />
-
-        <View style={composerFooterStyle()}>
-          <Button
-            testID="understand-action"
-            accessibilityLabel={t("createUnderstand")}
-            busy={parsing()}
-            disabled={parsing() || composer().trim().length === 0}
-            onPress={() => {
-              void understand();
-            }}
-            style={understandButtonStyle(draft() !== null)}
-            hoverStyle={
-              draft() !== null
-                ? { backgroundColor: palette().cardHover }
-                : { backgroundColor: palette().primaryButtonHover }
-            }
-            disabledStyle={{ opacity: draft() !== null ? 0.45 : 0.4 }}
-          >
-            <Text style={understandTextStyle(draft() !== null)}>
-              {parsing() ? busyLabel(t("createUnderstanding")) : t("createUnderstand")}
-            </Text>
-          </Button>
-        </View>
-      </View>
-
+    <View testID="create-view" style={{ gap: 16, paddingTop: 4, paddingBottom: 28 }}>
       <If when={notice() !== null}>
         <View testID="create-notice" style={noticeStyle()}>
           <Text style={noticeTextStyle()}>{notice() ?? ""}</Text>
         </View>
       </If>
 
+      <If when={draft() === null}>
+        <View testID="create-step-form" style={formStyle()}>
+          <Field label={t("createNameLabel")}>
+            <Input
+              testID="create-title-input"
+              value={nameInput()}
+              placeholder={t("createNamePlaceholder")}
+              accessibilityLabel={t("createNameLabel")}
+              onChange={(event) => nameInput.set(event.value)}
+              style={singleLineInputStyle()}
+            />
+          </Field>
+
+          <Field label={t("createWhatItDoes")}>
+            <Input
+              testID="create-input"
+              value={whatInput()}
+              placeholder={t("createInputPlaceholder")}
+              accessibilityLabel={t("createWhatItDoes")}
+              multiline
+              onChange={(event) => whatInput.set(event.value)}
+              style={multilineInputStyle(110)}
+            />
+          </Field>
+
+          <Field label={t("createExpectedLabel")}>
+            <Input
+              testID="create-expected-input"
+              value={expectedInput()}
+              placeholder={t("createExpectedPlaceholder")}
+              accessibilityLabel={t("createExpectedLabel")}
+              multiline
+              onChange={(event) => expectedInput.set(event.value)}
+              style={multilineInputStyle(84)}
+            />
+          </Field>
+
+          <View style={actionRowStyle()}>
+            <Button
+              testID="create-submit"
+              accessibilityLabel={t("createNext")}
+              busy={parsing()}
+              disabled={parsing() || whatInput().trim().length === 0}
+              onPress={() => {
+                void goToReview();
+              }}
+              style={primaryButtonStyle()}
+              hoverStyle={{ backgroundColor: palette().primaryButtonHover }}
+              disabledStyle={{ opacity: 0.45 }}
+            >
+              <Text style={primaryButtonTextStyle()}>
+                {parsing() ? busyLabel(t("createParsing")) : t("createNext")}
+              </Text>
+            </Button>
+          </View>
+        </View>
+      </If>
+
       <If when={draft()}>
         {(current) => (
-          <View testID="intent-card" style={intentCardStyle()}>
-            <View style={intentFieldsStyle()}>
-              <Detail label={t("intentNameLabel")} value={current().title} emphasis />
-              <Detail label={t("intentScheduleLabel")} value={scheduleText(current())} />
-              <Detail label={t("intentSummaryLabel")} value={current().summaryHuman} />
-              <Detail label={t("intentOutputLabel")} value={outputText(current().outputMode)} />
-            </View>
-
-            <View style={refineRowStyle()}>
-              <Input
-                testID="refine-input"
-                value={feedback()}
-                placeholder={t("refinePlaceholder")}
-                accessibilityLabel={t("refineLabel")}
-                onChange={(event) => feedback.set(event.value)}
-                style={refineInputStyle()}
-              />
+          <View testID="create-step-review" style={formStyle()}>
+            <View style={reviewHeaderStyle()}>
               <Button
-                testID="refine-action"
-                accessibilityLabel={t("refineAction")}
-                busy={refining()}
-                disabled={refining() || feedback().trim().length === 0}
-                onPress={() => {
-                  void refine();
-                }}
-                style={outlineButtonStyle()}
+                testID="create-back-step"
+                accessibilityLabel={t("createBackStep")}
+                onPress={backToEdit}
+                style={backButtonStyle()}
                 hoverStyle={{ backgroundColor: palette().cardHover }}
-                disabledStyle={{ opacity: 0.45 }}
               >
-                <Text style={outlineButtonTextStyle()}>
-                  {refining() ? busyLabel(t("refining")) : t("refineAction")}
-                </Text>
+                <Text style={backButtonTextStyle()}>{t("createBackStep")}</Text>
               </Button>
+              <Text testID="intent-schedule" style={scheduleStyle()}>
+                {scheduleText(current())}
+              </Text>
             </View>
 
-            <View style={confirmRowStyle()}>
+            <Field label={t("intentNameLabel")}>
+              <Input
+                testID="intent-title-input"
+                value={current().title}
+                placeholder={t("intentNameLabel")}
+                accessibilityLabel={t("intentNameLabel")}
+                onChange={(event) => {
+                  titleTouched.set(true);
+                  updateDraft({ title: event.value });
+                }}
+                style={singleLineInputStyle()}
+              />
+            </Field>
+
+            <Field label={t("createWhatItDoes")}>
+              <Input
+                testID="intent-what-it-does"
+                value={current().summaryHuman}
+                placeholder={t("createWhatItDoes")}
+                accessibilityLabel={t("createWhatItDoes")}
+                multiline
+                onChange={(event) => updateDraft({ summaryHuman: event.value })}
+                style={multilineInputStyle(96)}
+              />
+            </Field>
+
+            <Field label={t("createExpectedResult")}>
+              <Input
+                testID="intent-expected-result"
+                value={current().expectedResult ?? ""}
+                placeholder={t("createExpectedPlaceholder")}
+                accessibilityLabel={t("createExpectedResult")}
+                multiline
+                onChange={(event) => updateDraft({ expectedResult: event.value })}
+                style={multilineInputStyle(74)}
+              />
+            </Field>
+
+            <View style={refineBlockStyle()}>
+              <Text style={refineHintStyle()}>{t("refineHint")}</Text>
+              <View style={refineRowStyle()}>
+                <Input
+                  testID="refine-input"
+                  value={feedback()}
+                  placeholder={t("refinePlaceholder")}
+                  accessibilityLabel={t("refineLabel")}
+                  onChange={(event) => feedback.set(event.value)}
+                  style={refineInputStyle()}
+                />
+                <Button
+                  testID="refine-action"
+                  accessibilityLabel={t("refineAction")}
+                  busy={refining()}
+                  disabled={refining() || feedback().trim().length === 0}
+                  onPress={() => {
+                    void reparse();
+                  }}
+                  style={outlineButtonStyle()}
+                  hoverStyle={{ backgroundColor: palette().cardHover }}
+                  disabledStyle={{ opacity: 0.45 }}
+                >
+                  <Text style={outlineButtonTextStyle()}>
+                    {refining() ? busyLabel(t("refining")) : t("refineAction")}
+                  </Text>
+                </Button>
+              </View>
+            </View>
+
+            <View style={actionRowStyle()}>
               <Button
                 testID="confirm-create"
                 accessibilityLabel={t("confirmCreate")}
@@ -256,12 +419,12 @@ export default function CreateTaskView() {
                 onPress={() => {
                   void confirm();
                 }}
-                style={confirmButtonStyle()}
+                style={primaryButtonStyle()}
                 hoverStyle={{ backgroundColor: palette().primaryButtonHover }}
                 disabledStyle={{ opacity: 0.6 }}
               >
-                <Text style={confirmButtonTextStyle()}>
-                  {creating() ? t("creating") : t("confirmCreate")}
+                <Text style={primaryButtonTextStyle()}>
+                  {creating() ? busyLabel(t("creating")) : t("confirmCreate")}
                 </Text>
               </Button>
             </View>
@@ -272,16 +435,12 @@ export default function CreateTaskView() {
   );
 }
 
-/* ------------------------------------------------------------------ */
-/* Pieces                                                              */
-/* ------------------------------------------------------------------ */
-
-/** One recognised field: a quiet 64pt label column and the value beside it. */
-function Detail(props: { label: string; value: string; emphasis?: boolean }) {
+/** One labelled field: a quiet caption above, the field itself below. */
+function Field(props: { label: string; children?: JSX.Element }) {
   return (
-    <View style={detailRowStyle()}>
-      <Text style={detailLabelStyle()}>{props.label}</Text>
-      <Text style={detailValueStyle(props.emphasis === true)}>{props.value}</Text>
+    <View style={fieldStyle()}>
+      <Text style={fieldLabelStyle()}>{props.label}</Text>
+      {props.children}
     </View>
   );
 }
@@ -290,32 +449,66 @@ function Detail(props: { label: string; value: string; emphasis?: boolean }) {
 /* Styles                                                              */
 /* ------------------------------------------------------------------ */
 
-/** The writing area: field and its one action, with no shell around them. */
-function composerBlockStyle(): ViewStyle {
+function formStyle(): ViewStyle {
   return {
-    gap: 10,
+    gap: 18,
   };
 }
 
-/** The sentence sits in a recessed well, so it reads as writable. */
-function composerStyle(): InputStyle {
+function fieldStyle(): ViewStyle {
   return {
-    minHeight: 112,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 8,
+    gap: 7,
+  };
+}
+
+function fieldLabelStyle(): TextStyle {
+  return {
+    paddingHorizontal: 1,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontWeight: 550,
+    letterSpacing: 0.1,
+    color: palette().textSecondary,
+  };
+}
+
+/** A single-line field sits in the same recessed well as the others. */
+function singleLineInputStyle(): InputStyle {
+  return {
+    height: 36,
+    paddingHorizontal: 12,
+    paddingVertical: 0,
+    borderRadius: radii.control,
     backgroundColor: palette().well,
     borderWidth: 1,
-    borderColor: palette().border,
-    fontSize: typography.base,
-    lineHeight: lineHeights.base,
+    borderColor: palette().wellBorder,
+    fontSize: typography.body,
+    lineHeight: lineHeights.body,
     color: palette().textPrimary,
     placeholderColor: palette().textTertiary,
     caretColor: palette().accentText,
   };
 }
 
-function composerFooterStyle(): ViewStyle {
+/** Long-form fields: comfortable air around the words, never a card. */
+function multilineInputStyle(minHeight: number): InputStyle {
+  return {
+    minHeight,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: radii.control,
+    backgroundColor: palette().well,
+    borderWidth: 1,
+    borderColor: palette().wellBorder,
+    fontSize: typography.body,
+    lineHeight: lineHeights.body,
+    color: palette().textPrimary,
+    placeholderColor: palette().textTertiary,
+    caretColor: palette().accentText,
+  };
+}
+
+function actionRowStyle(): ViewStyle {
   return {
     flexDirection: "row",
     alignItems: "center",
@@ -323,84 +516,79 @@ function composerFooterStyle(): ViewStyle {
   };
 }
 
-/** Before a draft exists this is the view's one solid action. */
-function understandButtonStyle(outline: boolean): ViewStyle {
-  if (!outline) {
-    return {
-      alignItems: "center",
-      justifyContent: "center",
-      paddingHorizontal: 16,
-      paddingVertical: 7,
-      borderRadius: radii.control,
-      backgroundColor: palette().primaryButton,
-    };
-  }
+function primaryButtonStyle(): ViewStyle {
   return {
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 14,
-    paddingVertical: 7,
+    paddingHorizontal: 18,
+    paddingVertical: 9,
     borderRadius: radii.control,
-    borderWidth: 1,
-    borderColor: palette().border,
+    backgroundColor: palette().primaryButton,
+  };
+}
+
+function primaryButtonTextStyle(): TextStyle {
+  return {
+    fontSize: typography.body,
+    lineHeight: lineHeights.body,
+    fontWeight: 550,
+    color: palette().primaryButtonText,
+  };
+}
+
+/** Step two's compact top line: a light way back, the time resting right. */
+function reviewHeaderStyle(): ViewStyle {
+  return {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  };
+}
+
+function backButtonStyle(): ViewStyle {
+  return {
+    flexShrink: 0,
+    paddingHorizontal: 2,
+    paddingVertical: 3,
+    borderRadius: radii.control,
     backgroundColor: "transparent",
   };
 }
 
-function understandTextStyle(outline: boolean): TextStyle {
+function backButtonTextStyle(): TextStyle {
   return {
     fontSize: typography.caption,
     lineHeight: lineHeights.caption,
-    fontWeight: 550,
-    color: outline ? palette().textSecondary : palette().primaryButtonText,
+    fontWeight: 500,
+    color: palette().textSecondary,
   };
 }
 
-/** One single-layer card: plain rows and air, with no inner rules. */
-function intentCardStyle(): ViewStyle {
-  return {
-    backgroundColor: palette().card,
-    borderWidth: 1,
-    borderColor: palette().border,
-    borderRadius: radii.card,
-    padding: 16,
-    gap: 14,
-  };
-}
-
-function intentFieldsStyle(): ViewStyle {
-  return {
-    gap: 10,
-  };
-}
-
-function detailRowStyle(): ViewStyle {
-  return {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 10,
-  };
-}
-
-function detailLabelStyle(): TextStyle {
-  return {
-    width: 64,
-    flexShrink: 0,
-    paddingTop: 2,
-    fontSize: typography.caption,
-    lineHeight: lineHeights.caption,
-    color: palette().textTertiary,
-  };
-}
-
-function detailValueStyle(emphasis: boolean): TextStyle {
+function scheduleStyle(): TextStyle {
   return {
     flex: 1,
     minWidth: 0,
-    fontSize: typography.base,
-    lineHeight: lineHeights.base,
-    fontWeight: emphasis ? 550 : 400,
-    color: palette().textPrimary,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().textTertiary,
+    numberOfLines: 1,
+    textAlign: "right",
+  };
+}
+
+/** The optional recalculation stays quiet: a whisper, a field, a hairline. */
+function refineBlockStyle(): ViewStyle {
+  return {
+    gap: 7,
+    paddingTop: 2,
+  };
+}
+
+function refineHintStyle(): TextStyle {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().textTertiary,
   };
 }
 
@@ -412,15 +600,17 @@ function refineRowStyle(): ViewStyle {
   };
 }
 
-/** A very light inline field: the sentence stays the page's one well. */
 function refineInputStyle(): InputStyle {
   return {
     flex: 1,
     minWidth: 0,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
+    height: 32,
+    paddingHorizontal: 10,
+    paddingVertical: 0,
     borderRadius: radii.control,
     backgroundColor: palette().well,
+    borderWidth: 1,
+    borderColor: palette().wellBorder,
     fontSize: typography.caption,
     lineHeight: lineHeights.caption,
     color: palette().textPrimary,
@@ -429,44 +619,17 @@ function refineInputStyle(): InputStyle {
   };
 }
 
-/** The one solid action after a draft exists, aligned right, never full width. */
-function confirmRowStyle(): ViewStyle {
-  return {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "flex-end",
-  };
-}
-
-function confirmButtonStyle(): ViewStyle {
-  return {
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 18,
-    paddingVertical: 9,
-    borderRadius: radii.control,
-    backgroundColor: palette().primaryButton,
-  };
-}
-
-function confirmButtonTextStyle(): TextStyle {
-  return {
-    fontSize: typography.body,
-    lineHeight: lineHeights.body,
-    fontWeight: 550,
-    color: palette().primaryButtonText,
-  };
-}
-
 function outlineButtonStyle(): ViewStyle {
   return {
     flexShrink: 0,
+    height: 32,
     paddingHorizontal: 12,
-    paddingVertical: 7,
     borderRadius: radii.control,
     borderWidth: 1,
     borderColor: palette().border,
     backgroundColor: "transparent",
+    alignItems: "center",
+    justifyContent: "center",
   };
 }
 
@@ -476,6 +639,7 @@ function outlineButtonTextStyle(): TextStyle {
     lineHeight: lineHeights.caption,
     fontWeight: 550,
     color: palette().textSecondary,
+    numberOfLines: 1,
   };
 }
 

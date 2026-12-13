@@ -1,15 +1,16 @@
 /**
- * The centered edit dialog: rename a routine, or adjust its plan in one
- * sentence, then save it in place.
+ * The centered edit dialog: change a routine's name, rewrite its plan, or
+ * adjust it in one sentence, then save it in place.
  *
  * Like the delete confirmation and About dialogs, it is rendered at the
  * canvas root and owns no look of its own: a transparent full-window layer
  * centers one `overlay` card with a hairline and a shadow. Escape and a
  * backdrop press close it through the platform Dialog's defaults.
  *
- * The card is a single surface: plain labels, a recessed `well` field for
- * each input, and a two-line preview. Nothing is nested in a second shell,
- * so a rename stays one quiet step.
+ * The card is a single surface with the same shape as the new-routine page:
+ * plain labels above recessed `well` fields for the name, what it does and
+ * what it delivers. Nothing is nested in a second shell, so an edit stays
+ * one quiet step.
  */
 
 import { Text, View, effect, signal } from "nsh";
@@ -43,16 +44,22 @@ function scheduleText(draft: TaskDraft): string {
   return chinese.length > 0 ? chinese : english;
 }
 
-/** What the routine will do, in one plain line. */
-function summaryText(draft: TaskDraft): string {
-  const summary = draft.summaryHuman.trim();
-  return summary.length > 0 ? summary : draft.title.trim();
+/** What the routine will deliver, or an empty string when it has no note. */
+function expectedResultText(draft: TaskDraft): string {
+  return (draft.expectedResult ?? "").trim();
 }
 
-/** The draft an edit starts from: the stored task, with its own sentence
- *  standing in for the plain-language summary the task does not keep. */
+/** The internal instruction, kept in step when the user rewrites the plan. */
+function promptFromPlan(summary: string, expected: string): string {
+  if (expected.length === 0) return summary;
+  return `${summary}\n\n${t("createExpectedResult")}: ${expected}`;
+}
+
+/** The draft an edit starts from: the stored task, keeping both halves of
+ *  its confirmed plan (what it does and what it delivers). */
 function draftFromTask(task: TaskItem): TaskDraft {
   const input = task.userInput.trim();
+  const plan = (task.whatItDoes ?? "").trim();
   return {
     title: task.title,
     cronExpr: task.cronExpr,
@@ -61,7 +68,8 @@ function draftFromTask(task: TaskItem): TaskDraft {
     taskPrompt: task.taskPrompt,
     outputMode: task.outputMode,
     iconType: task.iconType,
-    summaryHuman: input.length > 0 ? input : task.title,
+    summaryHuman: plan.length > 0 ? plan : input.length > 0 ? input : task.title,
+    expectedResult: (task.expectedResult ?? "").trim(),
   };
 }
 
@@ -69,6 +77,9 @@ export default function EditTaskDialog() {
   const title = signal("");
   const feedback = signal("");
   const draft = signal<TaskDraft | null>(null);
+  /** The plan as it opened, so only a hand-edited plan rewrites its prompt. */
+  const baseSummary = signal("");
+  const baseExpected = signal("");
   const refining = signal(false);
   const saving = signal(false);
   const elapsedSec = signal(0);
@@ -80,9 +91,12 @@ export default function EditTaskDialog() {
   effect(() => {
     const target = pendingEditTask();
     if (target === null) return;
+    const opening = draftFromTask(target);
     title.set(target.title);
     feedback.set("");
-    draft.set(draftFromTask(target));
+    draft.set(opening);
+    baseSummary.set(opening.summaryHuman.trim());
+    baseExpected.set(expectedResultText(opening));
     notice.set(null);
   });
 
@@ -113,9 +127,10 @@ export default function EditTaskDialog() {
     return current === null ? "" : scheduleText(current);
   }
 
-  function previewSummary(): string {
+  function updateDraft(patch: Partial<TaskDraft>): void {
     const current = draft();
-    return current === null ? "" : summaryText(current);
+    if (current === null) return;
+    draft.set({ ...current, ...patch });
   }
 
   async function refine(): Promise<void> {
@@ -135,6 +150,8 @@ export default function EditTaskDialog() {
       if ((pendingEditTask()?.id ?? "") !== targetId) return;
       if (result.ok && result.draft !== null) {
         draft.set(result.draft);
+        baseSummary.set((result.draft.summaryHuman ?? "").trim());
+        baseExpected.set(expectedResultText(result.draft));
         title.set(result.draft.title);
         feedback.set("");
       } else {
@@ -154,8 +171,21 @@ export default function EditTaskDialog() {
     if (target === null || current === null || saving()) return;
     const nextTitle = title().trim();
     if (nextTitle.length === 0) return;
+    const summary = (current.summaryHuman ?? "").trim();
+    const expected = expectedResultText(current);
+    if (summary.length === 0) return;
 
-    const nextDraft: TaskDraft = { ...current, title: nextTitle };
+    const nextDraft: TaskDraft = {
+      ...current,
+      title: nextTitle,
+      summaryHuman: summary,
+      expectedResult: expected,
+    };
+    // A hand-edited plan rewrites the internal instruction too; otherwise
+    // the engine's own wording is kept as it was.
+    if (summary !== baseSummary() || expected !== baseExpected()) {
+      nextDraft.taskPrompt = promptFromPlan(summary, expected);
+    }
     saving.set(true);
     notice.set(null);
     try {
@@ -208,6 +238,40 @@ export default function EditTaskDialog() {
         </View>
 
         <View style={{ gap: 6 }}>
+          <Text style={fieldLabelStyle()}>{t("createWhatItDoes")}</Text>
+          <Input
+            testID="edit-what-it-does-input"
+            value={draft()?.summaryHuman ?? ""}
+            placeholder={t("createWhatItDoes")}
+            accessibilityLabel={t("createWhatItDoes")}
+            multiline
+            onChange={(event) => updateDraft({ summaryHuman: event.value })}
+            style={multilineInputStyle(84)}
+          />
+        </View>
+
+        <View style={{ gap: 6 }}>
+          <Text style={fieldLabelStyle()}>{t("createExpectedResult")}</Text>
+          <Input
+            testID="edit-expected-result-input"
+            value={draft()?.expectedResult ?? ""}
+            placeholder={t("createExpectedPlaceholder")}
+            accessibilityLabel={t("createExpectedResult")}
+            multiline
+            onChange={(event) => updateDraft({ expectedResult: event.value })}
+            style={multilineInputStyle(64)}
+          />
+        </View>
+
+        <View style={previewStyle()}>
+          <PreviewRow
+            testID="edit-preview-schedule"
+            label={t("intentScheduleLabel")}
+            value={previewSchedule()}
+          />
+        </View>
+
+        <View style={{ gap: 6 }}>
           <Text style={fieldLabelStyle()}>{t("editFeedbackLabel")}</Text>
           <View style={refineRowStyle()}>
             <Input
@@ -235,19 +299,6 @@ export default function EditTaskDialog() {
               </Text>
             </Button>
           </View>
-        </View>
-
-        <View style={previewStyle()}>
-          <PreviewRow
-            testID="edit-preview-schedule"
-            label={t("intentScheduleLabel")}
-            value={previewSchedule()}
-          />
-          <PreviewRow
-            testID="edit-preview-summary"
-            label={t("intentSummaryLabel")}
-            value={previewSummary()}
-          />
         </View>
 
         <If when={notice() !== null}>
@@ -361,7 +412,25 @@ function singleLineInputStyle(): InputStyle {
     borderRadius: radii.control,
     backgroundColor: palette().well,
     borderWidth: 1,
-    borderColor: palette().border,
+    borderColor: palette().wellBorder,
+    fontSize: typography.body,
+    lineHeight: lineHeights.body,
+    color: palette().textPrimary,
+    placeholderColor: palette().textTertiary,
+    caretColor: palette().accentText,
+  };
+}
+
+/** Long-form fields share the same recessed well as the name. */
+function multilineInputStyle(minHeight: number): InputStyle {
+  return {
+    minHeight,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: radii.control,
+    backgroundColor: palette().well,
+    borderWidth: 1,
+    borderColor: palette().wellBorder,
     fontSize: typography.body,
     lineHeight: lineHeights.body,
     color: palette().textPrimary,

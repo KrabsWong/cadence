@@ -7,10 +7,11 @@
  * close it through the platform Dialog's defaults.
  */
 
-import { Text, View } from "nsh";
+import { Image, Text, View } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { TranslationKey } from "nsh/i18n";
+import appIcon from "../../assets/icon.png";
 import { appVersionLabel } from "../appMeta";
 import { aboutOpen, closeAbout, palette } from "../state/appStore";
 import { lineHeights, radii, typography } from "../theme/tokens";
@@ -65,29 +66,40 @@ export default function AboutDialog() {
           boxShadow: "0 24px 64px #00000070",
         }}
       >
-        <View style={{ gap: 6 }}>
-          <Text
-            style={{
-              fontSize: typography.heading,
-              lineHeight: lineHeights.heading,
-              fontWeight: 600,
-              letterSpacing: -0.2,
-              color: palette().textPrimary,
-            }}
-          >
-            {t("appName")}
-          </Text>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-            <Text
+        <View style={{ gap: 10 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+            <Image
+              src={appIcon}
               style={{
-                fontSize: typography.caption,
-                lineHeight: lineHeights.caption,
-                color: palette().textTertiary,
+                width: 44,
+                height: 44,
+                borderRadius: 10,
+                flexShrink: 0,
               }}
-            >
-              {t("appNameSecondary")}
-            </Text>
-            <Text
+            />
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <Text
+                style={{
+                  fontSize: typography.heading,
+                  lineHeight: lineHeights.heading,
+                  fontWeight: 600,
+                  letterSpacing: -0.2,
+                  color: palette().textPrimary,
+                }}
+              >
+                {t("appName")}
+              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+                <Text
+                  style={{
+                    fontSize: typography.caption,
+                    lineHeight: lineHeights.caption,
+                    color: palette().textTertiary,
+                  }}
+                >
+                  {t("appNameSecondary")}
+                </Text>
+                <Text
               style={{
                 fontSize: typography.caption,
                 lineHeight: lineHeights.caption,
@@ -105,10 +117,12 @@ export default function AboutDialog() {
             >
               {appVersionLabel()}
             </Text>
+              </View>
+            </View>
           </View>
           <Text
             style={{
-              marginTop: 6,
+              marginTop: 2,
               fontSize: typography.body,
               lineHeight: lineHeights.body,
               color: palette().textSecondary,

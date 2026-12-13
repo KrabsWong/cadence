@@ -184,7 +184,7 @@ function MainCanvas() {
           style={{ height: 1, flexShrink: 0, backgroundColor: palette().divider }}
         />
         <View style={{ flex: 1, paddingHorizontal: 22 }}>
-          <Scroll style={{ flex: 1 }} testID="main-scroll">
+          <Scroll style={{ flex: 1 }} testID="main-scroll" scrollbar={false}>
             <View style={{ paddingTop: 12 }}>
               <If when={activeTab() === "tasks"}>
                 <TaskListView />

@@ -36,6 +36,7 @@ import {
   tasks,
 } from "../state/appStore";
 import { lineHeights, radii, typography } from "../theme/tokens";
+import TitleTooltip from "./TitleTooltip";
 
 /** How many upcoming triggers the sheet lists. */
 const NEXT_RUN_COUNT = 3;
@@ -69,14 +70,22 @@ export default function DetailTopBar(props: { history?: JSX.Element }) {
     return settings()?.locale === "en" ? english || chinese : chinese || english;
   }
 
-  /** What the routine does in the user's own words: the short sentence they
-   *  typed, or the title when they left it empty. The internal task prompt
-   *  handed to OpenCode never reaches the sheet. */
+  /** What the routine does in plain words: the plan the user confirmed, the
+   *  short sentence they typed, or the title when both are empty. The
+   *  internal task prompt handed to OpenCode never reaches the sheet. */
   function currentDescription(): string {
     const task = currentTask();
     if (task === undefined) return "";
+    const plan = (task.whatItDoes ?? "").trim();
+    if (plan.length > 0) return plan;
     const input = task.userInput.trim();
     return input.length > 0 ? input : task.title.trim();
+  }
+
+  /** What the routine promises to deliver, or an empty string when it has
+   *  no such note yet (a task made before the two-part plan existed). */
+  function currentExpectedResult(): string {
+    return (currentTask()?.expectedResult ?? "").trim();
   }
 
   function isEnabled(): boolean {
@@ -232,11 +241,19 @@ export default function DetailTopBar(props: { history?: JSX.Element }) {
           <Text style={backButtonTextStyle()}>‹</Text>
         </View>
 
-        <Text testID="detail-title" style={detailTitleStyle()}>
+        <Text
+          testID="detail-title"
+          style={detailTitleStyle()}
+          tooltip={<TitleTooltip text={currentTitle} minUnits={16} />}
+        >
           {currentTitle()}
         </Text>
 
-        <Text testID="detail-schedule" style={detailScheduleStyle()}>
+        <Text
+          testID="detail-schedule"
+          style={detailScheduleStyle()}
+          tooltip={<TitleTooltip text={currentSchedule} minUnits={18} />}
+        >
           {currentSchedule()}
         </Text>
       </View>
@@ -309,6 +326,7 @@ export default function DetailTopBar(props: { history?: JSX.Element }) {
               title={currentTitle()}
               schedule={currentSchedule()}
               description={currentDescription()}
+              expectedResult={currentExpectedResult()}
               enabled={isEnabled()}
               nextRuns={nextRunTimes()}
               webhookEnabled={currentTask()?.webhookEnabled === true}
@@ -355,6 +373,7 @@ function TaskSettingsSheet(props: {
   title: string;
   schedule: string;
   description: string;
+  expectedResult: string;
   enabled: boolean;
   nextRuns: number[];
   webhookEnabled: boolean;
@@ -398,12 +417,21 @@ function TaskSettingsSheet(props: {
         contentStyle={{ gap: 18, paddingTop: 1, paddingBottom: 1 }}
         bounces={false}
         contentOffset={{ y: 0 }}
+        scrollbar={false}
       >
         <SheetSection label={t("settingsWhatItDoes")}>
           <Text testID="detail-settings-prompt" style={sheetProseStyle()}>
             {props.description}
           </Text>
         </SheetSection>
+
+        <If when={props.expectedResult.length > 0}>
+          <SheetSection label={t("settingsExpectedResult")}>
+            <Text testID="detail-settings-expected-result" style={sheetProseStyle()}>
+              {props.expectedResult}
+            </Text>
+          </SheetSection>
+        </If>
 
         <SheetSection label={t("settingsNextRuns")}>
           <View testID="detail-settings-next-runs" style={{ gap: 5 }}>
@@ -645,6 +673,7 @@ function detailTitleStyle(): TextStyle {
 function detailScheduleStyle(): TextStyle {
   return {
     flexShrink: 0,
+    maxWidth: 168,
     fontSize: typography.caption,
     lineHeight: lineHeights.caption,
     color: palette().textTertiary,

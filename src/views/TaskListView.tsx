@@ -32,6 +32,7 @@ import {
   toggleTask,
 } from "../state/appStore";
 import { lineHeights, radii, typography } from "../theme/tokens";
+import TitleTooltip from "./TitleTooltip";
 
 /** The four states the latest-run column can name. */
 type RunStatus = "running" | "done" | "failed" | "waiting";
@@ -191,8 +192,18 @@ function TaskCard(props: { task: () => TaskItem }) {
           hoverStyle={{ opacity: 0.78 }}
         >
           <View style={cardMainTextStyle()}>
-            <Text style={titleStyle()}>{props.task().title}</Text>
-            <Text style={scheduleStyle()}>{scheduleText(props.task())}</Text>
+            <Text
+              style={titleStyle()}
+              tooltip={<TitleTooltip text={() => props.task().title} minUnits={20} />}
+            >
+              {props.task().title}
+            </Text>
+            <Text
+              style={scheduleStyle()}
+              tooltip={<TitleTooltip text={() => scheduleText(props.task())} minUnits={24} />}
+            >
+              {scheduleText(props.task())}
+            </Text>
           </View>
         </Button>
 

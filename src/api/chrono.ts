@@ -79,6 +79,10 @@ export interface TaskItem {
   userInput: string;
   /** The instruction handed to OpenCode; never shown to the user. */
   taskPrompt: string;
+  /** What the routine does, in the words the user confirmed. */
+  whatItDoes?: string;
+  /** What the routine delivers, in the words the user confirmed. */
+  expectedResult?: string;
   /** The schedule rule; never shown to the user. */
   cronExpr: string;
   /** The schedule in Chinese, e.g. `每天 上午 10:00`. */
@@ -115,8 +119,10 @@ export interface TaskDraft {
   outputMode: string;
   /** `amber`, `sage`, or `slate`. */
   iconType: string;
-  /** A one-line plain-language summary of what the task does. */
+  /** A plain-language summary of what the task does. */
   summaryHuman: string;
+  /** The plain-language result the task will deliver. */
+  expectedResult?: string;
 }
 
 /** One run as a history row shows it. */
