@@ -3,6 +3,10 @@
   "id": "com.example.cadence",
   "version": "1.0.0",
   "build": 1,
+  "updater": {
+    "github": "KrabsWong/cadence",
+    "publicKey": "tJSq4aJl1PzOoJ5xvw/VYQS2nlvVbtd9qfTMmAaB/T4="
+  },
   "dependencies": {
     "chrono-native": {
       "path": "ext/chrono-native"

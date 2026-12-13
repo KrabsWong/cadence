@@ -14,6 +14,7 @@ import { DEFAULT_SETTINGS } from "../api/chrono";
 import type { Settings } from "../api/chrono";
 import type { JSX } from "nsh";
 import { appVersionLabel } from "../appMeta";
+import { checkForUpdatesInteractive } from "../updater";
 import {
   env,
   models,
@@ -351,43 +352,34 @@ export default function SettingsView() {
         </Row>
       </Section>
 
-      {/* The quiet way out: one row, no card, no heading. */}
-      <Button
-        testID="settings-about-row"
-        accessibilityLabel={t("aboutTitle")}
-        onPress={openAbout}
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
-          minHeight: 44,
-          paddingHorizontal: 14,
-          paddingVertical: 12,
-          borderRadius: radii.card,
-          backgroundColor: "transparent",
-        }}
-        hoverStyle={{ backgroundColor: palette().well }}
-      >
-        <Text
+      {/* Quiet footer actions: check for updates and About, no extra boxes. */}
+      <View style={{ gap: 2 }}>
+        <Button
+          testID="settings-check-update-row"
+          accessibilityLabel={t("settingsCheckUpdates")}
+          onPress={checkForUpdatesInteractive}
           style={{
-            fontSize: typography.body,
-            lineHeight: lineHeights.body,
-            fontWeight: 500,
-            color: palette().textPrimary,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            minHeight: 42,
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            borderRadius: radii.card,
+            backgroundColor: "transparent",
           }}
+          hoverStyle={{ backgroundColor: palette().well }}
         >
-          {t("aboutTitle")}
-        </Text>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
           <Text
             style={{
-              fontSize: typography.caption,
-              lineHeight: lineHeights.caption,
-              color: palette().textTertiary,
+              fontSize: typography.body,
+              lineHeight: lineHeights.body,
+              fontWeight: 500,
+              color: palette().textPrimary,
             }}
           >
-            {appVersionLabel()}
+            {t("settingsCheckUpdates")}
           </Text>
           <Text
             style={{
@@ -398,8 +390,57 @@ export default function SettingsView() {
           >
             ›
           </Text>
-        </View>
-      </Button>
+        </Button>
+
+        <Button
+          testID="settings-about-row"
+          accessibilityLabel={t("aboutTitle")}
+          onPress={openAbout}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            minHeight: 42,
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            borderRadius: radii.card,
+            backgroundColor: "transparent",
+          }}
+          hoverStyle={{ backgroundColor: palette().well }}
+        >
+          <Text
+            style={{
+              fontSize: typography.body,
+              lineHeight: lineHeights.body,
+              fontWeight: 500,
+              color: palette().textPrimary,
+            }}
+          >
+            {t("aboutTitle")}
+          </Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+            <Text
+              style={{
+                fontSize: typography.caption,
+                lineHeight: lineHeights.caption,
+                color: palette().textTertiary,
+              }}
+            >
+              {appVersionLabel()}
+            </Text>
+            <Text
+              style={{
+                fontSize: typography.caption,
+                lineHeight: lineHeights.caption,
+                color: palette().textTertiary,
+              }}
+            >
+              ›
+            </Text>
+          </View>
+        </Button>
+      </View>
     </View>
   );
 }

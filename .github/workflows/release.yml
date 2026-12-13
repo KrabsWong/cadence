@@ -1,0 +1,108 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-macos:
+    runs-on: macos-latest
+    env:
+      NSH_VERSION: v0.8.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and version
+        id: meta
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          BUILD="${{ github.run_number }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ext/chrono-native
+
+      - name: Install nsh CLI
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Run tests before packaging
+        run: |
+          cargo test --manifest-path ext/chrono-native/Cargo.toml
+          nsh check
+          nsh test App.test.tsx
+
+      - name: Package macOS app (Apple Silicon)
+        run: |
+          mkdir -p dist
+          nsh package \
+            --target macos \
+            --arch arm64 \
+            --app-version "${{ steps.meta.outputs.version }}" \
+            --build "${{ steps.meta.outputs.build }}" \
+            --out dist
+          ls -la dist
+
+      - name: Generate signed update manifest (latest.json)
+        if: ${{ env.HAS_UPDATE_KEY == 'true' }}
+        env:
+          HAS_UPDATE_KEY: ${{ secrets.NSH_UPDATE_SECRET_KEY != '' }}
+          NSH_UPDATE_SECRET_KEY: ${{ secrets.NSH_UPDATE_SECRET_KEY }}
+        run: |
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$NSH_UPDATE_SECRET_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+
+          printf 'Cadence %s for macOS (Apple Silicon).\n' "${{ steps.meta.outputs.tag }}" > dist/RELEASE_NOTES.md
+
+          shopt -s nullglob
+          ARCHIVES=(dist/*.tar.gz)
+          if [ "${#ARCHIVES[@]}" -eq 0 ]; then
+            echo "No .tar.gz archive found in dist/" >&2
+            exit 1
+          fi
+
+          nsh update-manifest "${ARCHIVES[@]}" \
+            --key "$KEY_FILE" \
+            --notes dist/RELEASE_NOTES.md \
+            --base-url "https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag }}" \
+            --out dist
+
+          ls -la dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Cadence ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/latest.json
+            dist/latest.json.sig
+            dist/notes*.md
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

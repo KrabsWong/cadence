@@ -12,6 +12,7 @@ import { Menu, isAvailable } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { openAbout, settings } from "./state/appStore";
+import { checkForUpdatesInteractive } from "./updater";
 
 /** Installs the app menu and rebuilds it when the interface language changes. */
 export function setupApplicationMenu(): void {
@@ -23,6 +24,7 @@ export function setupApplicationMenu(): void {
 
     const appSubmenu: MenuItem[] = [
       { label: t("aboutMenu"), onSelect: openAbout },
+      { label: t("checkUpdatesMenu"), onSelect: checkForUpdatesInteractive },
       { type: "separator" },
       { role: "hide" },
       { role: "hideOthers" },

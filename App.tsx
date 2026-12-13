@@ -28,6 +28,7 @@ import {
 } from "./src/state/appStore";
 import type { TabKey } from "./src/state/appStore";
 import { setupApplicationMenu } from "./src/appMenu";
+import { checkForUpdatesQuietly } from "./src/updater";
 import { lineHeights, radii, typography } from "./src/theme/tokens";
 import AboutDialog from "./src/views/AboutDialog";
 import CreateTaskView from "./src/views/CreateTaskView";
@@ -49,8 +50,15 @@ function App() {
     return startEventPolling();
   });
 
-  // The macOS app menu's About item opens the same dialog as Settings.
+  // The macOS app menu's About and Check for Updates items.
   setupApplicationMenu();
+
+  // Check for packaged updates quietly in the background once started.
+  effect(() => {
+    if (!booting() && opencodeInstalled()) {
+      checkForUpdatesQuietly();
+    }
+  });
 
   return (
     <If when={!booting()} else={<LoadingCanvas />}>
