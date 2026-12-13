@@ -223,14 +223,16 @@ pub struct TaskItem {
     pub title: String,
     /// What the user asked for, in their own words.
     pub user_input: String,
-    /// The instruction handed to OpenCode.
+    /// The instruction handed to OpenCode: the polished plan when the task
+    /// has one, otherwise the user's own wording.
     pub task_prompt: String,
-    /// What the task does, in the user's language, as the confirmation card
-    /// showed it. Older rows read back as an empty string.
+    /// The user's original document — what the task does, in their own words.
+    /// It is never rewritten by the assistant. Older rows read back as an
+    /// empty string.
     #[serde(default)]
     pub what_it_does: String,
-    /// What the task will hand back, as the confirmation card showed it.
-    /// Older rows read back as an empty string.
+    /// The polished, execution-ready plan the assistant derived from
+    /// [`TaskItem::what_it_does`]. Older rows read back as an empty string.
     #[serde(default)]
     pub expected_result: String,
     /// The 5-field Crontab expression (never shown to the user).
@@ -291,12 +293,12 @@ pub struct TaskDraft {
     /// `amber`, `sage`, or `slate`.
     #[serde(alias = "icon_type")]
     pub icon_type: String,
-    /// A plain-language summary of what the task does, written for the user
-    /// to check before confirming.
+    /// The user's original document, kept verbatim: their own words for what
+    /// the task does. The assistant never rewrites it.
     #[serde(alias = "summary_human")]
     pub summary_human: String,
-    /// The plain-language result the task will deliver, written for the user
-    /// to check before confirming.
+    /// The polished, execution-ready plan derived from
+    /// [`TaskDraft::summary_human`]. It becomes the task's instruction.
     #[serde(default, alias = "expected_result")]
     pub expected_result: String,
 }
@@ -557,13 +559,11 @@ impl Db {
         let now = now_ms();
         let output_mode = default_if_empty(&draft.output_mode, "table");
         let icon_type = default_if_empty(&draft.icon_type, "amber");
-        let task_prompt = if draft.task_prompt.trim().is_empty() {
-            draft.summary_human.trim().to_owned()
-        } else {
-            draft.task_prompt.trim().to_owned()
-        };
-        let what_it_does = draft.summary_human.trim();
-        let expected_result = draft.expected_result.trim();
+        // The user's own document and the polished plan are stored apart, so
+        // editing one never overwrites the other.
+        let what_it_does = original_document(draft, user_input);
+        let expected_result = draft.expected_result.trim().to_owned();
+        let task_prompt = execution_instruction(draft, &what_it_does);
 
         self.conn.execute(
             "INSERT INTO tasks (
@@ -614,13 +614,9 @@ impl Db {
         let now = now_ms();
         let output_mode = default_if_empty(&draft.output_mode, "table");
         let icon_type = default_if_empty(&draft.icon_type, "amber");
-        let task_prompt = if draft.task_prompt.trim().is_empty() {
-            draft.summary_human.trim().to_owned()
-        } else {
-            draft.task_prompt.trim().to_owned()
-        };
-        let what_it_does = draft.summary_human.trim();
-        let expected_result = draft.expected_result.trim();
+        let what_it_does = original_document(draft, user_input);
+        let expected_result = draft.expected_result.trim().to_owned();
+        let task_prompt = execution_instruction(draft, &what_it_does);
 
         let changed = self.conn.execute(
             "UPDATE tasks
@@ -927,6 +923,37 @@ fn default_if_empty(value: &str, fallback: &str) -> String {
     } else {
         value.trim().to_owned()
     }
+}
+
+/// The user's own document: their original description of what the task does.
+/// It is preferred over the stored input so an edited document survives, and
+/// the title is the last resort for an older draft with neither.
+fn original_document(draft: &TaskDraft, user_input: &str) -> String {
+    let summary = draft.summary_human.trim();
+    if !summary.is_empty() {
+        return summary.to_owned();
+    }
+    let input = user_input.trim();
+    if !input.is_empty() {
+        return input.to_owned();
+    }
+    draft.title.trim().to_owned()
+}
+
+/// The instruction a run hands to OpenCode. The polished plan
+/// (`expectedResult`) is the execution spec whenever it exists; otherwise the
+/// draft's own instruction, and finally the user's document, keeps older
+/// tasks runnable.
+fn execution_instruction(draft: &TaskDraft, what_it_does: &str) -> String {
+    let expected = draft.expected_result.trim();
+    if !expected.is_empty() {
+        return expected.to_owned();
+    }
+    let prompt = draft.task_prompt.trim();
+    if !prompt.is_empty() {
+        return prompt.to_owned();
+    }
+    what_it_does.to_owned()
 }
 
 fn new_webhook_token() -> String {
@@ -1273,7 +1300,8 @@ mod tests {
         assert_eq!(task.title, "油价");
         assert_eq!(task.output_mode, "table");
         assert_eq!(task.icon_type, "amber");
-        assert_eq!(task.task_prompt, draft.summary_human);
+        // With a polished plan in hand, the plan is the execution spec.
+        assert_eq!(task.task_prompt, draft.expected_result);
         assert_eq!(task.what_it_does, draft.summary_human);
         assert_eq!(task.expected_result, draft.expected_result);
 
@@ -1282,6 +1310,56 @@ mod tests {
         draft.title = "油价".to_owned();
         draft.cron_expr.clear();
         assert!(db.create_task(&draft, "查油价").is_err());
+    }
+
+    #[test]
+    fn the_document_and_the_plan_are_stored_apart() {
+        let (_dir, db) = open_temp("task-two-documents");
+        let mut draft = sample_draft();
+        // The user's document and the assistant's plan say different things:
+        // neither may leak into the other's column.
+        draft.summary_human = "每天十点看看深圳和杭州的油价，做个表给我".to_owned();
+        draft.expected_result =
+            "① 一张按城市与 92/95/98 标号逐行对比的价格表 ② 结尾附一句整体涨跌说明".to_owned();
+        draft.task_prompt = "内部指令，不应成为执行规范".to_owned();
+
+        let task = db.create_task(&draft, "原始需求：每天十点查油价").unwrap();
+        assert_eq!(task.what_it_does, draft.summary_human);
+        assert_eq!(task.expected_result, draft.expected_result);
+        assert_eq!(task.task_prompt, draft.expected_result);
+
+        // Editing the document keeps the plan until the user refreshes it.
+        let mut edited = draft.clone();
+        edited.summary_human = "每天十点只看深圳的 95 号汽油价格".to_owned();
+        let updated = db
+            .update_task(&task.id, &edited, &edited.summary_human)
+            .unwrap()
+            .expect("the task exists");
+        assert_eq!(updated.what_it_does, edited.summary_human);
+        assert_eq!(updated.expected_result, draft.expected_result);
+        assert_eq!(updated.task_prompt, draft.expected_result);
+
+        // With no plan yet, the existing instruction (or the document) runs.
+        let mut plain = sample_draft();
+        plain.expected_result.clear();
+        plain.task_prompt = "查询两地油价".to_owned();
+        let plain_task = db.create_task(&plain, "查油价").unwrap();
+        assert_eq!(plain_task.what_it_does, plain.summary_human);
+        assert_eq!(plain_task.expected_result, "");
+        assert_eq!(plain_task.task_prompt, "查询两地油价");
+
+        plain.task_prompt.clear();
+        let document_only = db.create_task(&plain, "查油价").unwrap();
+        assert_eq!(document_only.task_prompt, plain.summary_human);
+    }
+
+    #[test]
+    fn a_draft_without_a_document_keeps_the_users_input() {
+        let (_dir, db) = open_temp("task-input-fallback");
+        let mut draft = sample_draft();
+        draft.summary_human.clear();
+        let task = db.create_task(&draft, "每天十点查油价").unwrap();
+        assert_eq!(task.what_it_does, "每天十点查油价");
     }
 
     #[test]
@@ -1301,6 +1379,8 @@ mod tests {
         assert_eq!(updated.id, task.id);
         assert_eq!(updated.what_it_does, draft.summary_human);
         assert_eq!(updated.expected_result, draft.expected_result);
+        // The refreshed plan is the instruction the next run follows.
+        assert_eq!(updated.task_prompt, draft.expected_result);
         assert_eq!(
             db.get_task(&task.id).unwrap().unwrap().expected_result,
             draft.expected_result

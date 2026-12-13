@@ -87,17 +87,21 @@ schedule-manager/
         "scheduleHumanZh": "每天 上午 10:00",
         "scheduleHumanEn": "Daily at 10:00",
         "taskPrompt": "...",
-        "summaryHuman": "获取深圳、杭州两地当日最新油价，按标号逐行整理",
+        "summaryHuman": "用户原始需求的忠实复述（即 what_it_does，永不被 AI 改写）",
+        "expectedResult": "润色后的高精度执行方案（真正驱动执行的规范）",
         "outputMode": "table",
         "iconType": "amber"
       },
       "errorMessage": null
     }
     ```
+  - 契约：`summaryHuman` 是用户原始文档的忠实复述；`expectedResult` 是基于该文档润色出的、完整可直接执行的方案；`create_task` 将 `expectedResult` 写入 `task_prompt` 作为执行规范，同时把 `what_it_does` 保留为用户原文。
 
 ### 3. 任务管理、手动执行与历史查询
 - `ChronoCore.list_tasks() -> String` -> `{ "ok": true, "tasks": TaskItem[] }`
 - `ChronoCore.create_task(draft_json: String, user_input: String) -> String` -> `{ "ok": true, "task": TaskItem }`
+  - `what_it_does` 保存 `summaryHuman`（缺省时用 `user_input`）原文；`expected_result` 保存润色方案；`task_prompt` 以 `expected_result` 为核心执行指令。
+- `ChronoCore.update_task(task_id: String, draft_json: String, user_input: String) -> String` -> `{ "ok": true, "task": TaskItem }`
 - `ChronoCore.toggle_task(task_id: String, enabled: bool) -> String` -> `{ "ok": true }`
 - `ChronoCore.toggle_task_webhook(task_id: String, enabled: bool) -> String` -> `{ "ok": true }`
 - `ChronoCore.reset_task_webhook_token(task_id: String) -> String` -> `{ "ok": true, "webhookUrl": "http://127.0.0.1:19820/trigger/..." }`

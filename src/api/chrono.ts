@@ -77,11 +77,14 @@ export interface TaskItem {
   title: string;
   /** What the user asked for, in their own words. */
   userInput: string;
-  /** The instruction handed to OpenCode; never shown to the user. */
+  /** The instruction handed to OpenCode: the polished plan when there is
+   *  one, otherwise the user's own wording. Never shown to the user. */
   taskPrompt: string;
-  /** What the routine does, in the words the user confirmed. */
+  /** The user's original document — what the routine does, in their own
+   *  words. It is never rewritten by the assistant. */
   whatItDoes?: string;
-  /** What the routine delivers, in the words the user confirmed. */
+  /** The polished, execution-ready plan derived from `whatItDoes`; this is
+   *  the spec a run follows. */
   expectedResult?: string;
   /** The schedule rule; never shown to the user. */
   cronExpr: string;
@@ -119,9 +122,11 @@ export interface TaskDraft {
   outputMode: string;
   /** `amber`, `sage`, or `slate`. */
   iconType: string;
-  /** A plain-language summary of what the task does. */
+  /** The user's original document: what the task does, in their own words.
+   *  Stored verbatim and never rewritten. */
   summaryHuman: string;
-  /** The plain-language result the task will deliver. */
+  /** The polished, execution-ready plan derived from `summaryHuman`; it
+   *  becomes the task's instruction. */
   expectedResult?: string;
 }
 

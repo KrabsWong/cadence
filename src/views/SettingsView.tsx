@@ -13,12 +13,10 @@ import { t } from "nsh/i18n";
 import { DEFAULT_SETTINGS } from "../api/chrono";
 import type { Settings } from "../api/chrono";
 import type { JSX } from "nsh";
-import { appVersionLabel } from "../appMeta";
-import { checkForUpdatesInteractive } from "../updater";
 import {
   env,
+  exitSettings,
   models,
-  openAbout,
   palette,
   refreshModels,
   refreshingModels,
@@ -245,202 +243,180 @@ function ModelPicker() {
 
 export default function SettingsView() {
   return (
-    <View testID="settings-view" style={{ gap: 28, paddingTop: 4, paddingBottom: 32 }}>
-      <Section title={t("settingsGeneral")}>
-        <Row title={t("settingsLanguage")}>
-          <Select
-            items={[
-              { value: "zh-CN", title: "简体中文" },
-              { value: "en", title: "English" },
-            ]}
-            value={currentSettings().locale === "en" ? "en" : "zh-CN"}
-            accessibilityLabel={t("settingsLanguage")}
-            popupStyle={popupStyle(palette())}
-            itemStyle={itemStyle(palette())}
-            onChange={(event) => {
-              if (event.value) void updateSettings({ locale: event.value });
-            }}
-            trigger={<LanguageTrigger />}
-          />
-        </Row>
-        <Row title={t("settingsAppearance")}>
-          <SegmentTrack accessibilityLabel={t("settingsAppearance")}>
-            <Segment value="system" label={t("themeSystem")} />
-            <Segment value="light" label={t("themeLight")} />
-            <Segment value="dark" label={t("themeDark")} />
-          </SegmentTrack>
-        </Row>
-      </Section>
-
-      <Section title={t("settingsEngine")}>
-        <Row
-          title={t("settingsStatus")}
-          description={isInstalled() ? t("statusReadyDesc") : t("statusMissingDesc")}
-        >
-          <Badge
-            label={isInstalled() ? t("statusReady") : t("statusMissing")}
-            soft={isInstalled() ? palette().accentSoft : palette().warnSoft}
-            text={isInstalled() ? palette().accentText : palette().warnText}
-          />
-        </Row>
-
-        <Row title={t("settingsModel")} description={t("settingsModelDesc")}>
-          <ModelPicker />
-          <Button
-            testID="refresh-models"
-            accessibilityLabel={t("modelRefresh")}
-            busy={refreshingModels()}
-            disabled={refreshingModels()}
-            onPress={() => {
-              void refreshModels();
-            }}
-            style={{
-              paddingHorizontal: 11,
-              paddingVertical: 7,
-              borderRadius: radii.control,
-              backgroundColor: palette().well,
-            }}
-            hoverStyle={{ backgroundColor: palette().cardHover }}
-            disabledStyle={{ opacity: 0.6 }}
-          >
-            <Text
-              style={{
-                fontSize: typography.caption,
-                lineHeight: lineHeights.caption,
-                fontWeight: 500,
-                color: palette().textSecondary,
-              }}
-            >
-              ↻ {t("modelRefresh")}
-            </Text>
-          </Button>
-        </Row>
-
-        <Row
-          title={t("settingsBrowser")}
-          description={hasEgoLite() ? t("settingsBrowserDescOn") : t("settingsBrowserDescOff")}
-        >
-          <Toggle
-            label={t("settingsBrowser")}
-            checked={currentSettings().browserBoostEnabled}
-            disabled={!hasEgoLite()}
-            onChange={(checked) => {
-              void updateSettings({ browserBoostEnabled: checked });
-            }}
-          />
-        </Row>
-      </Section>
-
-      <Section title={t("settingsRuntime")}>
-        <Row title={t("settingsHideOnClose")} description={t("settingsHideOnCloseDesc")}>
-          <Toggle
-            label={t("settingsHideOnClose")}
-            checked={currentSettings().hideOnClose}
-            onChange={(checked) => {
-              void updateSettings({ hideOnClose: checked });
-            }}
-          />
-        </Row>
-        <Row title={t("settingsExternal")} description={t("settingsExternalDesc")}>
-          <Toggle
-            label={t("settingsExternal")}
-            checked={currentSettings().webhookGlobalEnabled}
-            onChange={(checked) => {
-              void updateSettings({ webhookGlobalEnabled: checked });
-            }}
-          />
-        </Row>
-      </Section>
-
-      {/* Quiet footer actions: check for updates and About, no extra boxes. */}
-      <View style={{ gap: 2 }}>
-        <Button
-          testID="settings-check-update-row"
-          accessibilityLabel={t("settingsCheckUpdates")}
-          onPress={checkForUpdatesInteractive}
+    <View testID="settings-view" style={{ flex: 1 }}>
+      {/* The fixed top bar: the pure-icon way back, then the page heading.
+          It stays put while only the settings below scroll. */}
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          paddingHorizontal: 22,
+          paddingTop: 4,
+          paddingBottom: 12,
+          flexShrink: 0,
+        }}
+      >
+        <View
+          testID="settings-back"
+          role="button"
+          accessibilityLabel={t("back")}
+          onPress={exitSettings}
           style={{
-            flexDirection: "row",
+            height: 24,
+            paddingRight: 2,
+            flexShrink: 0,
             alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            minHeight: 42,
-            paddingHorizontal: 14,
-            paddingVertical: 10,
-            borderRadius: radii.card,
-            backgroundColor: "transparent",
+            justifyContent: "center",
           }}
-          hoverStyle={{ backgroundColor: palette().well }}
+          hoverStyle={{ opacity: 0.65 }}
         >
           <Text
             style={{
-              fontSize: typography.body,
-              lineHeight: lineHeights.body,
-              fontWeight: 500,
-              color: palette().textPrimary,
+              fontSize: 20,
+              lineHeight: 20,
+              fontWeight: 400,
+              color: palette().textSecondary,
             }}
           >
-            {t("settingsCheckUpdates")}
+            ‹
           </Text>
-          <Text
-            style={{
-              fontSize: typography.caption,
-              lineHeight: lineHeights.caption,
-              color: palette().textTertiary,
-            }}
-          >
-            ›
-          </Text>
-        </Button>
-
-        <Button
-          testID="settings-about-row"
-          accessibilityLabel={t("aboutTitle")}
-          onPress={openAbout}
+        </View>
+        <Text
           style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            minHeight: 42,
-            paddingHorizontal: 14,
-            paddingVertical: 10,
-            borderRadius: radii.card,
-            backgroundColor: "transparent",
+            fontSize: typography.title,
+            lineHeight: lineHeights.title,
+            fontWeight: 600,
+            color: palette().textPrimary,
           }}
-          hoverStyle={{ backgroundColor: palette().well }}
         >
-          <Text
-            style={{
-              fontSize: typography.body,
-              lineHeight: lineHeights.body,
-              fontWeight: 500,
-              color: palette().textPrimary,
-            }}
-          >
-            {t("aboutTitle")}
-          </Text>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-            <Text
-              style={{
-                fontSize: typography.caption,
-                lineHeight: lineHeights.caption,
-                color: palette().textTertiary,
-              }}
-            >
-              {appVersionLabel()}
-            </Text>
-            <Text
-              style={{
-                fontSize: typography.caption,
-                lineHeight: lineHeights.caption,
-                color: palette().textTertiary,
-              }}
-            >
-              ›
-            </Text>
-          </View>
-        </Button>
+          {t("tabSettings")}
+        </Text>
       </View>
+
+      {/* The scroll edge between the fixed bar and the settings, full width. */}
+      <View
+        testID="settings-divider"
+        style={{ height: 1, flexShrink: 0, backgroundColor: palette().divider }}
+      />
+
+      <Scroll
+        testID="settings-scroll"
+        style={{ flex: 1 }}
+        contentStyle={{
+          paddingHorizontal: 22,
+          paddingTop: 14,
+          paddingBottom: 32,
+          gap: 24,
+        }}
+        scrollbar={false}
+      >
+        <Section title={t("settingsGeneral")}>
+          <Row title={t("settingsLanguage")}>
+            <Select
+              items={[
+                { value: "zh-CN", title: "简体中文" },
+                { value: "en", title: "English" },
+              ]}
+              value={currentSettings().locale === "en" ? "en" : "zh-CN"}
+              accessibilityLabel={t("settingsLanguage")}
+              popupStyle={popupStyle(palette())}
+              itemStyle={itemStyle(palette())}
+              onChange={(event) => {
+                if (event.value) void updateSettings({ locale: event.value });
+              }}
+              trigger={<LanguageTrigger />}
+            />
+          </Row>
+          <Row title={t("settingsAppearance")}>
+            <SegmentTrack accessibilityLabel={t("settingsAppearance")}>
+              <Segment value="system" label={t("themeSystem")} />
+              <Segment value="light" label={t("themeLight")} />
+              <Segment value="dark" label={t("themeDark")} />
+            </SegmentTrack>
+          </Row>
+        </Section>
+
+        <Section title={t("settingsEngine")}>
+          <Row
+            title={t("settingsStatus")}
+            description={isInstalled() ? t("statusReadyDesc") : t("statusMissingDesc")}
+          >
+            <Badge
+              label={isInstalled() ? t("statusReady") : t("statusMissing")}
+              soft={isInstalled() ? palette().accentSoft : palette().warnSoft}
+              text={isInstalled() ? palette().accentText : palette().warnText}
+            />
+          </Row>
+
+          <Row title={t("settingsModel")} description={t("settingsModelDesc")}>
+            <ModelPicker />
+            <Button
+              testID="refresh-models"
+              accessibilityLabel={t("modelRefresh")}
+              busy={refreshingModels()}
+              disabled={refreshingModels()}
+              onPress={() => {
+                void refreshModels();
+              }}
+              style={{
+                paddingHorizontal: 11,
+                paddingVertical: 7,
+                borderRadius: radii.control,
+                backgroundColor: palette().well,
+              }}
+              hoverStyle={{ backgroundColor: palette().cardHover }}
+              disabledStyle={{ opacity: 0.6 }}
+            >
+              <Text
+                style={{
+                  fontSize: typography.caption,
+                  lineHeight: lineHeights.caption,
+                  fontWeight: 500,
+                  color: palette().textSecondary,
+                }}
+              >
+                ↻ {t("modelRefresh")}
+              </Text>
+            </Button>
+          </Row>
+
+          <Row
+            title={t("settingsBrowser")}
+            description={hasEgoLite() ? t("settingsBrowserDescOn") : t("settingsBrowserDescOff")}
+          >
+            <Toggle
+              label={t("settingsBrowser")}
+              checked={currentSettings().browserBoostEnabled}
+              disabled={!hasEgoLite()}
+              onChange={(checked) => {
+                void updateSettings({ browserBoostEnabled: checked });
+              }}
+            />
+          </Row>
+        </Section>
+
+        <Section title={t("settingsRuntime")}>
+          <Row title={t("settingsHideOnClose")} description={t("settingsHideOnCloseDesc")}>
+            <Toggle
+              label={t("settingsHideOnClose")}
+              checked={currentSettings().hideOnClose}
+              onChange={(checked) => {
+                void updateSettings({ hideOnClose: checked });
+              }}
+            />
+          </Row>
+          <Row title={t("settingsExternal")} description={t("settingsExternalDesc")}>
+            <Toggle
+              label={t("settingsExternal")}
+              checked={currentSettings().webhookGlobalEnabled}
+              onChange={(checked) => {
+                void updateSettings({ webhookGlobalEnabled: checked });
+              }}
+            />
+          </Row>
+        </Section>
+      </Scroll>
     </View>
   );
 }

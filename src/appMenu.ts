@@ -11,6 +11,7 @@ import { effect, platform } from "nsh";
 import { Menu, isAvailable } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { t } from "nsh/i18n";
+import { appVersionLabel } from "./appMeta";
 import { openAbout, settings } from "./state/appStore";
 import { checkForUpdatesInteractive } from "./updater";
 
@@ -23,7 +24,7 @@ export function setupApplicationMenu(): void {
     settings();
 
     const appSubmenu: MenuItem[] = [
-      { label: t("aboutMenu"), onSelect: openAbout },
+      { label: `${t("aboutMenu")} (${appVersionLabel()})`, onSelect: openAbout },
       { label: t("checkUpdatesMenu"), onSelect: checkForUpdatesInteractive },
       { type: "separator" },
       { role: "hide" },

@@ -1,14 +1,14 @@
 /**
  * The home board: every scheduled routine as its own light, two-part card.
  *
- * The header states what is scheduled and when routines run, with the view's
- * single solid action on the right. Each card is one signal wide: a hairline
- * around the card and one divider between its two bands, never a shell inside
- * a shell. The top band restates the plan in the user's own words and keeps
- * the quiet controls beside it; the bottom band answers the only two
- * questions that matter at a glance — when it runs next, and how the last
- * run went. No decorative marks, and the schedule's underlying rule never
- * reaches the screen.
+ * The header states what is scheduled, with the view's single solid action on
+ * the right. Each card is one signal wide: a hairline around the card and one
+ * divider between its two bands, never a shell inside a shell. The top band
+ * restates the plan in the user's own words and keeps the quiet controls
+ * beside it; the bottom band answers the only two questions that matter at a
+ * glance — when it runs next, and how the last run went — each as one inline
+ * row. No decorative marks, and the schedule's underlying rule never reaches
+ * the screen.
  *
  * The component body runs once; signals are read inside JSX so each binding
  * follows the store on its own.
@@ -34,7 +34,7 @@ import {
 import { lineHeights, radii, typography } from "../theme/tokens";
 import TitleTooltip from "./TitleTooltip";
 
-/** The four states the latest-run column can name. */
+/** The four states the latest-run stat can name. */
 type RunStatus = "running" | "done" | "failed" | "waiting";
 
 /** The schedule as a person would say it, never the underlying rule. */
@@ -46,7 +46,7 @@ function scheduleText(task: TaskItem): string {
 
 /**
  * The last run's state. A paused routine still shows how its latest run
- * ended: the next-run column already says it is paused.
+ * ended: the next-run stat already says it is paused.
  */
 function runStatusOf(task: TaskItem): RunStatus {
   if (runningTaskIds().includes(task.id)) return "running";
@@ -150,7 +150,6 @@ function BoardHeader() {
             {t("taskCount", { count: tasks().length })}
           </Text>
         </View>
-        <Text style={runtimeHintStyle()}>{t("taskRuntimeHint")}</Text>
       </View>
 
       <Button
@@ -235,23 +234,21 @@ function TaskCard(props: { task: () => TaskItem }) {
       <View style={cardDividerStyle()} />
 
       <View style={cardBottomStyle()}>
-        <View style={statColumnStyle()}>
+        <View testID={`task-next-run-${props.task().id}`} style={statRowStyle()}>
           <Text style={statLabelStyle()}>{t("taskNextRunLabel")}</Text>
           <Text style={nextRunValueStyle(props.task())}>{nextRunText(props.task())}</Text>
         </View>
 
-        <View style={statColumnStyle()}>
+        <View testID={`task-latest-run-${props.task().id}`} style={statRowFixedStyle()}>
           <Text style={statLabelStyle()}>{t("taskLatestRunLabel")}</Text>
-          <View style={statValueRowStyle()}>
-            <Text style={runStatusTextStyle(runStatusOf(props.task()))}>
-              {runStatusLabel(runStatusOf(props.task()))}
+          <Text style={runStatusTextStyle(runStatusOf(props.task()))}>
+            {runStatusLabel(runStatusOf(props.task()))}
+          </Text>
+          <If when={props.task().lastRunAt !== null}>
+            <Text style={statTimeStyle()}>
+              {formatShortRun(props.task().lastRunAt ?? 0)}
             </Text>
-            <If when={props.task().lastRunAt !== null}>
-              <Text style={statTimeStyle()}>
-                {formatShortRun(props.task().lastRunAt ?? 0)}
-              </Text>
-            </If>
-          </View>
+          </If>
         </View>
       </View>
     </View>
@@ -298,7 +295,6 @@ function headerTextStyle(): ViewStyle {
   return {
     flex: 1,
     minWidth: 0,
-    gap: 2,
   };
 }
 
@@ -325,14 +321,6 @@ function countStyle(): TextStyle {
     lineHeight: lineHeights.caption,
     fontWeight: 500,
     fontVariant: ["tabular-nums"],
-    color: palette().textTertiary,
-  };
-}
-
-function runtimeHintStyle(): TextStyle {
-  return {
-    fontSize: typography.caption,
-    lineHeight: lineHeights.caption,
     color: palette().textTertiary,
   };
 }
@@ -447,19 +435,32 @@ function cardDividerStyle(): ViewStyle {
 function cardBottomStyle(): ViewStyle {
   return {
     flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 24,
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
     paddingHorizontal: 14,
-    paddingTop: 10,
-    paddingBottom: 12,
+    paddingVertical: 10,
   };
 }
 
-function statColumnStyle(): ViewStyle {
+/** Each stat is one inline row: a muted label, then its value beside it. */
+function statRowStyle(): ViewStyle {
   return {
     flex: 1,
     minWidth: 0,
-    gap: 3,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  };
+}
+
+/** The latest-run row keeps its natural width and never squeezes. */
+function statRowFixedStyle(): ViewStyle {
+  return {
+    flexShrink: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   };
 }
 
@@ -473,6 +474,8 @@ function statLabelStyle(): TextStyle {
 
 function nextRunValueStyle(task: TaskItem): TextStyle {
   return {
+    flexShrink: 1,
+    minWidth: 0,
     fontSize: typography.caption,
     lineHeight: lineHeights.caption,
     fontWeight: 500,
@@ -482,20 +485,14 @@ function nextRunValueStyle(task: TaskItem): TextStyle {
   };
 }
 
-function statValueRowStyle(): ViewStyle {
-  return {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  };
-}
-
 function runStatusTextStyle(status: RunStatus): TextStyle {
   return {
+    flexShrink: 0,
     fontSize: typography.caption,
     lineHeight: lineHeights.caption,
     fontWeight: 550,
     color: runStatusTone(status),
+    numberOfLines: 1,
   };
 }
 

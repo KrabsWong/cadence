@@ -89,35 +89,15 @@ export default function AboutDialog() {
               >
                 {t("appName")}
               </Text>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                <Text
-                  style={{
-                    fontSize: typography.caption,
-                    lineHeight: lineHeights.caption,
-                    color: palette().textTertiary,
-                  }}
-                >
-                  {t("appNameSecondary")}
-                </Text>
-                <Text
-              style={{
-                fontSize: typography.caption,
-                lineHeight: lineHeights.caption,
-                color: palette().textTertiary,
-              }}
-            >
-              ·
-            </Text>
-            <Text
-              style={{
-                fontSize: typography.caption,
-                lineHeight: lineHeights.caption,
-                color: palette().textTertiary,
-              }}
-            >
-              {appVersionLabel()}
-            </Text>
-              </View>
+              <Text
+                style={{
+                  fontSize: typography.caption,
+                  lineHeight: lineHeights.caption,
+                  color: palette().textTertiary,
+                }}
+              >
+                {appVersionLabel()}
+              </Text>
             </View>
           </View>
           <Text

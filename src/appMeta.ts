@@ -5,5 +5,5 @@ import { appInfo } from "nsh";
  * the single source of truth; the fallback only covers an unversioned build.
  */
 export function appVersionLabel(): string {
-  return `v${appInfo().version ?? "0.0.1"}`;
+  return `v${appInfo().version ?? "0.0.2"}`;
 }

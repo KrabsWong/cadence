@@ -1,13 +1,16 @@
 /**
  * Cadence's window: a compact 528 × 740 canvas with one blocking preflight
- * view and three top-level sections behind it.
+ * view and the top-level sections behind it.
  *
  * Tasks is the routine board, with each card opening its own detail page;
- * New and Settings are complete. Branches go through `<If>` and every signal
- * is read inside JSX so the bindings follow the store on their own.
+ * New is the composer. Settings lives behind the gear in the title bar so it
+ * stays one short press away from any section. Branches go through `<If>` and
+ * every signal is read inside JSX so the bindings follow the store on their
+ * own.
  */
 
 import { Scroll, Text, View, effect, mount } from "nsh";
+import type { ScrollRef } from "nsh";
 import { Button, Dialog, Tab, Tabs, TitleBar } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
@@ -16,8 +19,11 @@ import {
   booting,
   bootstrap,
   cancelDeleteTask,
+  closeTaskDetail,
   confirmDeleteTask,
   deletingTask,
+  exitSettings,
+  mainScrollTopTick,
   opencodeInstalled,
   palette,
   pendingDeleteTask,
@@ -27,6 +33,7 @@ import {
   toast,
 } from "./src/state/appStore";
 import type { TabKey } from "./src/state/appStore";
+import { createGenerating, stopCreateTimer } from "./src/state/createDraftStore";
 import { setupApplicationMenu } from "./src/appMenu";
 import { checkForUpdatesQuietly } from "./src/updater";
 import { lineHeights, radii, typography } from "./src/theme/tokens";
@@ -48,6 +55,12 @@ function App() {
   // finishes. The effect's cleanup stops the timer when the app goes away.
   effect(() => {
     return startEventPolling();
+  });
+
+  // The New tab's busy clocks live in the store so they survive tab switches;
+  // the window stops them when it goes away.
+  effect(() => {
+    return stopCreateTimer;
   });
 
   // The macOS app menu's About and Check for Updates items.
@@ -105,9 +118,15 @@ function PreflightCanvas() {
 
 /**
  * The window's own title bar with the OpenCode status tucked into the far
- * right. The dot carries the color; the label stays quiet.
+ * right. The dot carries the color; the label stays quiet. The main canvas
+ * puts a compact gear beside the status so Settings is one short press away
+ * from any section, TaskDetail included.
  */
-function StatusTitleBar(props: { onPress?: () => void }) {
+function StatusTitleBar(props: {
+  onPress?: () => void;
+  onSettingsPress?: () => void;
+}) {
+  const settingsOpen = () => activeTab() === "settings";
   return (
     <TitleBar style={{ height: 38, flexShrink: 0 }}>
       <View
@@ -116,10 +135,41 @@ function StatusTitleBar(props: { onPress?: () => void }) {
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "flex-end",
+          gap: 10,
           paddingRight: 16,
         }}
       >
         <OpenCodeStatus onPress={props.onPress} />
+        <If when={props.onSettingsPress !== undefined}>
+          <Button
+            testID="nav-settings-btn"
+            accessibilityLabel={t("tabSettings")}
+            onPress={props.onSettingsPress}
+            style={{
+              width: 28,
+              height: 28,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: radii.control,
+              backgroundColor: settingsOpen() ? palette().accentSoft : "transparent",
+              borderWidth: 1,
+              borderColor: settingsOpen() ? palette().accent : "transparent",
+            }}
+            hoverStyle={
+              settingsOpen() ? undefined : { backgroundColor: palette().cardHover }
+            }
+          >
+            <Text
+              style={{
+                fontSize: 18,
+                lineHeight: 18,
+                color: settingsOpen() ? palette().accentText : palette().textSecondary,
+              }}
+            >
+              {"\u2699\uFE0E"}
+            </Text>
+          </Button>
+        </If>
       </View>
     </TitleBar>
   );
@@ -172,10 +222,37 @@ function OpenCodeStatus(props: { onPress?: () => void }) {
 
 function MainCanvas() {
   const inDetail = () => activeTab() === "tasks" && selectedTaskId() !== null;
+  const inSettings = () => activeTab() === "settings";
+  let mainScroll: ScrollRef | null = null;
+  effect(() => {
+    activeTab();
+    mainScrollTopTick();
+    mainScroll?.scrollTo({ x: 0, y: 0, animated: false });
+  });
+
+  // The gear opens Settings from any section (leaving a detail page first)
+  // and closes it back to the section the user came from on a second press.
+  function toggleSettings(): void {
+    if (inSettings()) {
+      exitSettings();
+    } else {
+      closeTaskDetail();
+      setActiveTab("settings");
+    }
+  }
+
   return (
     <View testID="app-root" style={{ flex: 1, backgroundColor: palette().background }}>
-      <StatusTitleBar onPress={() => setActiveTab("settings")} />
-      <If when={!inDetail()}>
+      <StatusTitleBar
+        onPress={() => {
+          closeTaskDetail();
+          setActiveTab("settings");
+        }}
+        onSettingsPress={toggleSettings}
+      />
+      {/* The board and the composer share the fixed Header. Settings is its
+          own full-canvas page, so it hides both the Header and this canvas. */}
+      <If when={!inDetail() && !inSettings()}>
         <Header />
         {/* The scroll edge: a full-width hairline between the fixed header
             and the scrolling board, so the content passes beneath it. */}
@@ -183,27 +260,38 @@ function MainCanvas() {
           testID="header-divider"
           style={{ height: 1, flexShrink: 0, backgroundColor: palette().divider }}
         />
-        <View style={{ flex: 1, paddingHorizontal: 22 }}>
-          <Scroll style={{ flex: 1 }} testID="main-scroll" scrollbar={false}>
-            <View style={{ paddingTop: 12 }}>
-              <If when={activeTab() === "tasks"}>
-                <TaskListView />
-              </If>
-              <If when={activeTab() === "create"}>
-                <CreateTaskView />
-              </If>
-              <If when={activeTab() === "settings"}>
-                <SettingsView />
-              </If>
-            </View>
-          </Scroll>
-        </View>
+        <If when={activeTab() !== "create"}>
+          <View style={{ flex: 1, paddingHorizontal: 22 }}>
+            <Scroll
+              ref={(node) => {
+                mainScroll = node;
+              }}
+              style={{ flex: 1 }}
+              testID="main-scroll"
+              scrollbar={false}
+            >
+              <View style={{ paddingTop: 12 }}>
+                <If when={activeTab() === "tasks"}>
+                  <TaskListView />
+                </If>
+              </View>
+            </Scroll>
+          </View>
+        </If>
+        <If when={activeTab() === "create"}>
+          <CreateTaskView />
+        </If>
       </If>
       {/* The detail page owns the whole canvas: its fixed top bar stays put
           while only the reading area inside `TaskDetailView` scrolls. It is
           never wrapped in the board's Scroll. */}
       <If when={inDetail()}>
         <TaskDetailView />
+      </If>
+      {/* Settings fills the canvas the same way: its own fixed top bar and
+          internal Scroll, never the board's Header or Scroll. */}
+      <If when={inSettings()}>
+        <SettingsView />
       </If>
       <DeleteTaskDialog />
       <EditTaskDialog />
@@ -270,7 +358,6 @@ function Header() {
       >
         <NavTab tab="tasks" label={t("tabTasks")} />
         <NavTab tab="create" label={t("tabCreate")} />
-        <NavTab tab="settings" label={t("tabSettings")} />
       </Tabs>
     </View>
   );
@@ -278,6 +365,9 @@ function Header() {
 
 function NavTab(props: { tab: TabKey; label: string }) {
   const selected = () => activeTab() === props.tab;
+  // A quiet marker on the New tab while a plan keeps generating in the
+  // background, so browsing another tab never hides the work in progress.
+  const backgroundBusy = () => props.tab === "create" && createGenerating() && !selected();
   return (
     <Tab
       selected={selected()}
@@ -291,16 +381,29 @@ function NavTab(props: { tab: TabKey; label: string }) {
       }}
       hoverStyle={selected() ? undefined : { opacity: 0.72 }}
     >
-      <Text
-        style={{
-          fontSize: typography.caption,
-          lineHeight: lineHeights.caption,
-          fontWeight: selected() ? 600 : 500,
-          color: selected() ? palette().textPrimary : palette().textTertiary,
-        }}
-      >
-        {props.label}
-      </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+        <Text
+          style={{
+            fontSize: typography.caption,
+            lineHeight: lineHeights.caption,
+            fontWeight: selected() ? 600 : 500,
+            color: selected() ? palette().textPrimary : palette().textTertiary,
+          }}
+        >
+          {props.label}
+        </Text>
+        <If when={backgroundBusy()}>
+          <View
+            testID="nav-create-busy-dot"
+            style={{
+              width: 5,
+              height: 5,
+              borderRadius: 2.5,
+              backgroundColor: palette().accent,
+            }}
+          />
+        </If>
+      </View>
     </Tab>
   );
 }
@@ -482,7 +585,7 @@ mount(() => (
     title={t("appName")}
     titleBar={{ style: "hidden", height: 38 }}
     defaultSize={{ width: 528, height: 740 }}
-    minSize={{ width: 480, height: 620 }}
+    minSize={{ width: 528, height: 620 }}
     defaultPosition="center"
   >
     <App />

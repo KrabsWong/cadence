@@ -1,19 +1,19 @@
 /**
- * The centered edit dialog: change a routine's name, rewrite its plan, or
- * adjust it in one sentence, then save it in place.
+ * The centered edit dialog: the same two documents as the new-routine page,
+ * opened on an existing routine.
+ *
+ * The name and the user's original document (what it does) are editable. The
+ * polished plan beneath them is read-only: pressing `刷新预期结果` asks the
+ * assistant to rebuild it — and the natural-language trigger time — from the
+ * document as it stands now.
  *
  * Like the delete confirmation and About dialogs, it is rendered at the
  * canvas root and owns no look of its own: a transparent full-window layer
  * centers one `overlay` card with a hairline and a shadow. Escape and a
  * backdrop press close it through the platform Dialog's defaults.
- *
- * The card is a single surface with the same shape as the new-routine page:
- * plain labels above recessed `well` fields for the name, what it does and
- * what it delivers. Nothing is nested in a second shell, so an edit stays
- * one quiet step.
  */
 
-import { Text, View, effect, signal } from "nsh";
+import { Scroll, Text, View, effect, signal } from "nsh";
 import type { InputStyle, TextStyle, ViewStyle } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
 import { t } from "nsh/i18n";
@@ -37,29 +37,25 @@ function localeTag(): string {
 }
 
 /** The schedule as a person would say it, never the underlying rule. */
-function scheduleText(draft: TaskDraft): string {
+function scheduleText(draft: TaskDraft | null): string {
+  if (draft === null) return "";
   const english = draft.scheduleHumanEn.trim();
   const chinese = draft.scheduleHumanZh.trim();
   if (localeTag() === "en") return english.length > 0 ? english : chinese;
   return chinese.length > 0 ? chinese : english;
 }
 
-/** What the routine will deliver, or an empty string when it has no note. */
-function expectedResultText(draft: TaskDraft): string {
-  return (draft.expectedResult ?? "").trim();
-}
-
-/** The internal instruction, kept in step when the user rewrites the plan. */
-function promptFromPlan(summary: string, expected: string): string {
-  if (expected.length === 0) return summary;
-  return `${summary}\n\n${t("createExpectedResult")}: ${expected}`;
-}
-
-/** The draft an edit starts from: the stored task, keeping both halves of
- *  its confirmed plan (what it does and what it delivers). */
-function draftFromTask(task: TaskItem): TaskDraft {
-  const input = task.userInput.trim();
+/** The user's original document: what they wrote, or the stored input. */
+function originalDocument(task: TaskItem): string {
   const plan = (task.whatItDoes ?? "").trim();
+  if (plan.length > 0) return plan;
+  const input = task.userInput.trim();
+  return input.length > 0 ? input : task.title;
+}
+
+/** The draft an edit starts from: the stored routine, its document and its
+ *  polished plan. */
+function draftFromTask(task: TaskItem): TaskDraft {
   return {
     title: task.title,
     cronExpr: task.cronExpr,
@@ -68,19 +64,18 @@ function draftFromTask(task: TaskItem): TaskDraft {
     taskPrompt: task.taskPrompt,
     outputMode: task.outputMode,
     iconType: task.iconType,
-    summaryHuman: plan.length > 0 ? plan : input.length > 0 ? input : task.title,
+    summaryHuman: originalDocument(task),
     expectedResult: (task.expectedResult ?? "").trim(),
   };
 }
 
 export default function EditTaskDialog() {
   const title = signal("");
-  const feedback = signal("");
-  const draft = signal<TaskDraft | null>(null);
-  /** The plan as it opened, so only a hand-edited plan rewrites its prompt. */
-  const baseSummary = signal("");
-  const baseExpected = signal("");
-  const refining = signal(false);
+  /** The user's own document, editable and never overwritten by the assistant. */
+  const whatInput = signal("");
+  /** The polished plan and the trigger time; replaced only by a refresh. */
+  const plan = signal<TaskDraft | null>(null);
+  const refreshing = signal(false);
   const saving = signal(false);
   const elapsedSec = signal(0);
   const spinFrame = signal(0);
@@ -92,11 +87,9 @@ export default function EditTaskDialog() {
     const target = pendingEditTask();
     if (target === null) return;
     const opening = draftFromTask(target);
-    title.set(target.title);
-    feedback.set("");
-    draft.set(opening);
-    baseSummary.set(opening.summaryHuman.trim());
-    baseExpected.set(expectedResultText(opening));
+    title.set(opening.title);
+    whatInput.set(opening.summaryHuman);
+    plan.set(opening);
     notice.set(null);
   });
 
@@ -122,38 +115,37 @@ export default function EditTaskDialog() {
     return sec > 0 ? `${glyph} ${clean} ${sec}s` : `${glyph} ${clean}`;
   }
 
-  function previewSchedule(): string {
-    const current = draft();
-    return current === null ? "" : scheduleText(current);
+  /** The document handed to the assistant, with the typed name as a hint. */
+  function composedDocument(): string {
+    const what = whatInput().trim();
+    const name = title().trim();
+    return name.length > 0 ? `${name}\n${what}` : what;
   }
 
-  function updateDraft(patch: Partial<TaskDraft>): void {
-    const current = draft();
-    if (current === null) return;
-    draft.set({ ...current, ...patch });
-  }
-
-  async function refine(): Promise<void> {
-    const current = draft();
-    if (current === null || refining()) return;
-    const text = feedback().trim();
-    if (text.length === 0) return;
-
-    const targetId = pendingEditTask()?.id ?? "";
-    const base: TaskDraft = { ...current, title: title().trim() || current.title };
-    refining.set(true);
+  async function refreshPlan(): Promise<void> {
+    const target = pendingEditTask();
+    if (target === null || refreshing() || saving()) return;
+    const what = whatInput().trim();
+    if (what.length === 0) {
+      notice.set(t("createNeedsInput"));
+      return;
+    }
+    const targetId = target.id;
+    refreshing.set(true);
     notice.set(null);
     const stopTimer = startTimer();
     try {
-      const result = await api.refineIntent(base, text, localeTag());
+      const result = await api.parseIntent(composedDocument(), localeTag());
       // A dialog that moved on to another task never takes this answer.
       if ((pendingEditTask()?.id ?? "") !== targetId) return;
       if (result.ok && result.draft !== null) {
-        draft.set(result.draft);
-        baseSummary.set((result.draft.summaryHuman ?? "").trim());
-        baseExpected.set(expectedResultText(result.draft));
-        title.set(result.draft.title);
-        feedback.set("");
+        // The plan is new; the user's name and document stay theirs.
+        const next: TaskDraft = {
+          ...result.draft,
+          title: title().trim() || result.draft.title,
+          summaryHuman: what,
+        };
+        plan.set(next);
       } else {
         notice.set(result.errorMessage || t("editFailed"));
       }
@@ -161,37 +153,33 @@ export default function EditTaskDialog() {
       if ((pendingEditTask()?.id ?? "") === targetId) notice.set(t("editFailed"));
     } finally {
       stopTimer();
-      refining.set(false);
+      refreshing.set(false);
     }
   }
 
   async function save(): Promise<void> {
     const target = pendingEditTask();
-    const current = draft();
+    const current = plan();
     if (target === null || current === null || saving()) return;
     const nextTitle = title().trim();
     if (nextTitle.length === 0) return;
-    const summary = (current.summaryHuman ?? "").trim();
-    const expected = expectedResultText(current);
-    if (summary.length === 0) return;
+    const what = whatInput().trim();
+    if (what.length === 0) return;
+    const expected = (current.expectedResult ?? "").trim();
 
+    // The document and the plan stay apart: the plan is the instruction a run
+    // follows, the document is kept verbatim for later edits.
     const nextDraft: TaskDraft = {
       ...current,
       title: nextTitle,
-      summaryHuman: summary,
+      summaryHuman: what,
       expectedResult: expected,
+      taskPrompt: expected.length > 0 ? expected : what,
     };
-    // A hand-edited plan rewrites the internal instruction too; otherwise
-    // the engine's own wording is kept as it was.
-    if (summary !== baseSummary() || expected !== baseExpected()) {
-      nextDraft.taskPrompt = promptFromPlan(summary, expected);
-    }
     saving.set(true);
     notice.set(null);
     try {
-      // The user's original sentence stays the routine's plain-language
-      // description; only the plan and the name change here.
-      const result = await api.updateTask(target.id, nextDraft, target.userInput);
+      const result = await api.updateTask(target.id, nextDraft, what);
       if (!result.ok) {
         notice.set(result.errorMessage || t("editFailed"));
         return;
@@ -226,12 +214,12 @@ export default function EditTaskDialog() {
         <Text style={dialogTitleStyle()}>{t("editTaskTitle")}</Text>
 
         <View style={{ gap: 6 }}>
-          <Text style={fieldLabelStyle()}>{t("intentNameLabel")}</Text>
+          <Text style={fieldLabelStyle()}>{t("createNameLabel")}</Text>
           <Input
             testID="edit-title-input"
             value={title()}
-            placeholder={t("intentNameLabel")}
-            accessibilityLabel={t("intentNameLabel")}
+            placeholder={t("createNamePlaceholder")}
+            accessibilityLabel={t("createNameLabel")}
             onChange={(event) => title.set(event.value)}
             style={singleLineInputStyle()}
           />
@@ -240,65 +228,57 @@ export default function EditTaskDialog() {
         <View style={{ gap: 6 }}>
           <Text style={fieldLabelStyle()}>{t("createWhatItDoes")}</Text>
           <Input
-            testID="edit-what-it-does-input"
-            value={draft()?.summaryHuman ?? ""}
-            placeholder={t("createWhatItDoes")}
+            testID="edit-what-input"
+            value={whatInput()}
+            placeholder={t("createInputPlaceholder")}
             accessibilityLabel={t("createWhatItDoes")}
             multiline
-            onChange={(event) => updateDraft({ summaryHuman: event.value })}
-            style={multilineInputStyle(84)}
+            onChange={(event) => whatInput.set(event.value)}
+            style={multilineInputStyle()}
           />
         </View>
 
-        <View style={{ gap: 6 }}>
-          <Text style={fieldLabelStyle()}>{t("createExpectedResult")}</Text>
-          <Input
-            testID="edit-expected-result-input"
-            value={draft()?.expectedResult ?? ""}
-            placeholder={t("createExpectedPlaceholder")}
-            accessibilityLabel={t("createExpectedResult")}
-            multiline
-            onChange={(event) => updateDraft({ expectedResult: event.value })}
-            style={multilineInputStyle(64)}
-          />
+        <View style={actionRowStyle()}>
+          <Button
+            testID="edit-refresh-button"
+            accessibilityLabel={t("editRefreshPlan")}
+            busy={refreshing()}
+            disabled={refreshing() || saving() || whatInput().trim().length === 0}
+            onPress={() => {
+              void refreshPlan();
+            }}
+            style={outlineButtonStyle()}
+            hoverStyle={{ backgroundColor: palette().cardHover }}
+            disabledStyle={{ opacity: 0.45 }}
+          >
+            <Text style={outlineButtonTextStyle()}>
+              {refreshing() ? busyLabel(t("editRefreshPlan")) : t("editRefreshPlan")}
+            </Text>
+          </Button>
         </View>
 
-        <View style={previewStyle()}>
-          <PreviewRow
-            testID="edit-preview-schedule"
-            label={t("intentScheduleLabel")}
-            value={previewSchedule()}
-          />
-        </View>
-
-        <View style={{ gap: 6 }}>
-          <Text style={fieldLabelStyle()}>{t("editFeedbackLabel")}</Text>
-          <View style={refineRowStyle()}>
-            <Input
-              testID="edit-feedback-input"
-              value={feedback()}
-              placeholder={t("editFeedbackPlaceholder")}
-              accessibilityLabel={t("editFeedbackLabel")}
-              onChange={(event) => feedback.set(event.value)}
-              style={feedbackInputStyle()}
-            />
-            <Button
-              testID="edit-refine-button"
-              accessibilityLabel={t("editRefine")}
-              busy={refining()}
-              disabled={refining() || feedback().trim().length === 0}
-              onPress={() => {
-                void refine();
-              }}
-              style={outlineButtonStyle()}
-              hoverStyle={{ backgroundColor: palette().cardHover }}
-              disabledStyle={{ opacity: 0.45 }}
-            >
-              <Text style={outlineButtonTextStyle()}>
-                {refining() ? busyLabel(t("editRefining")) : t("editRefine")}
-              </Text>
-            </Button>
+        {/* The refreshed plan stays read-only: the document above is the only
+            thing the user edits, and it scrolls inside the card when long. */}
+        <View testID="edit-expected-preview" style={expectedCardStyle()}>
+          <View style={expectedHeaderStyle()}>
+            <Text style={expectedLabelStyle()}>{t("createExpectedResult")}</Text>
+            <Text testID="edit-preview-schedule" style={expectedScheduleStyle()}>
+              {scheduleText(plan())}
+            </Text>
           </View>
+          <Scroll
+            style={{ maxHeight: 180, flexShrink: 1 }}
+            contentStyle={{ paddingBottom: 2 }}
+            bounces={false}
+            contentOffset={{ y: 0 }}
+            scrollbar={false}
+          >
+            <Text style={expectedBodyStyle()}>
+              {(plan()?.expectedResult ?? "").trim().length > 0
+                ? (plan()?.expectedResult ?? "").trim()
+                : t("editExpectedEmpty")}
+            </Text>
+          </Scroll>
         </View>
 
         <If when={notice() !== null}>
@@ -338,18 +318,6 @@ export default function EditTaskDialog() {
         </View>
       </View>
     </Dialog>
-  );
-}
-
-/** One plain preview line: a quiet label and the value beside it. */
-function PreviewRow(props: { testID: string; label: string; value: string }) {
-  return (
-    <View style={previewRowStyle()}>
-      <Text style={previewLabelStyle()}>{props.label}</Text>
-      <Text testID={props.testID} style={previewValueStyle()}>
-        {props.value}
-      </Text>
-    </View>
   );
 }
 
@@ -421,10 +389,11 @@ function singleLineInputStyle(): InputStyle {
   };
 }
 
-/** Long-form fields share the same recessed well as the name. */
-function multilineInputStyle(minHeight: number): InputStyle {
+/** The document field shares the same recessed well as the name. */
+function multilineInputStyle(): InputStyle {
   return {
-    minHeight,
+    minHeight: 88,
+    maxHeight: 160,
     paddingHorizontal: 10,
     paddingVertical: 8,
     borderRadius: radii.control,
@@ -439,67 +408,62 @@ function multilineInputStyle(minHeight: number): InputStyle {
   };
 }
 
-function refineRowStyle(): ViewStyle {
+function actionRowStyle(): ViewStyle {
   return {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    justifyContent: "flex-end",
   };
 }
 
-function feedbackInputStyle(): InputStyle {
+function expectedCardStyle(): ViewStyle {
   return {
-    flex: 1,
-    minWidth: 0,
-    height: 32,
-    paddingHorizontal: 10,
-    paddingVertical: 0,
-    borderRadius: radii.control,
-    backgroundColor: palette().well,
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: radii.card,
+    backgroundColor: palette().card,
     borderWidth: 1,
     borderColor: palette().border,
-    fontSize: typography.caption,
-    lineHeight: lineHeights.caption,
-    color: palette().textPrimary,
-    placeholderColor: palette().textTertiary,
-    caretColor: palette().accentText,
   };
 }
 
-function previewStyle(): ViewStyle {
-  return {
-    gap: 7,
-    paddingTop: 2,
-  };
-}
-
-function previewRowStyle(): ViewStyle {
+function expectedHeaderStyle(): ViewStyle {
   return {
     flexDirection: "row",
-    alignItems: "flex-start",
+    alignItems: "center",
+    justifyContent: "space-between",
     gap: 10,
   };
 }
 
-function previewLabelStyle(): TextStyle {
+function expectedLabelStyle(): TextStyle {
   return {
-    width: 72,
     flexShrink: 0,
-    paddingTop: 1,
     fontSize: typography.caption,
     lineHeight: lineHeights.caption,
-    color: palette().textTertiary,
+    fontWeight: 550,
+    color: palette().textSecondary,
   };
 }
 
-function previewValueStyle(): TextStyle {
+function expectedScheduleStyle(): TextStyle {
   return {
     flex: 1,
     minWidth: 0,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().textTertiary,
+    numberOfLines: 1,
+    textAlign: "right",
+  };
+}
+
+function expectedBodyStyle(): TextStyle {
+  return {
     fontSize: typography.body,
     lineHeight: lineHeights.body,
-    color: palette().textPrimary,
-    numberOfLines: 4,
+    color: palette().textBody,
   };
 }
 

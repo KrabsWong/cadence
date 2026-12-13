@@ -118,12 +118,71 @@ function alarmingReportRun(overrides: Record<string, unknown> = {}): Record<stri
   });
 }
 
+/** A plan request the test answers by hand, to look at the New tab mid-flight. */
+function holdPlan(): { running: () => boolean; release: () => void } {
+  let ready = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  // The mock reads the flag synchronously; the promise makes the release the
+  // one thing the test controls.
+  void gate.then(() => {
+    ready = true;
+  });
+  return { running: () => !ready, release };
+}
+
+/** One item of the application menu the app installed, as far as the test reads it. */
+interface CapturedMenuItem {
+  label?: string;
+  submenu?: CapturedMenuItem[];
+}
+
+/** The application menu the last launched app installed; `null` before one did. */
+let applicationMenu: CapturedMenuItem[] | null = null;
+
+/** The app menu's About item, as `setupApplicationMenu` wrote it. */
+function aboutMenuItem(): CapturedMenuItem {
+  const appMenu = applicationMenu?.[0];
+  const about = appMenu?.submenu?.find((item) => item.label?.startsWith("关于") === true);
+  if (about === undefined) throw new Error("the app menu installed no About item");
+  return about;
+}
+
+/** The app menu's Check for Updates item, right below About. */
+function checkUpdatesMenuItem(): CapturedMenuItem {
+  const appMenu = applicationMenu?.[0];
+  const item = appMenu?.submenu?.find((entry) => entry.label?.startsWith("检查更新") === true);
+  if (item === undefined) throw new Error("the app menu installed no Check for Updates item");
+  return item;
+}
+
+/** Opens the About dialog alone, as the app menu does, and waits for it. */
+async function openAboutDialog() {
+  const app = await open("./AboutDialogHarness.tsx", {
+    platform: "macos",
+    width: 528,
+    height: 740,
+  });
+  await app.waitFor("id:about-dialog");
+  return app;
+}
+
 function launch(
   installed = true,
   seedTasks: Array<Record<string, unknown>> = [],
   seedRuns: Array<Record<string, unknown>> = [],
-  options: { clock?: number; draft?: Record<string, unknown> } = {},
+  options: {
+    clock?: number;
+    draft?: Record<string, unknown>;
+    /** Keeps the plan job running until the test releases it. */
+    holdIntent?: { running: () => boolean };
+  } = {},
 ) {
+  // The menu each launch installs replaces the last one's.
+  applicationMenu = null;
+
   let stored: Record<string, unknown> = {
     locale: "zh-CN",
     theme: "dark",
@@ -153,6 +212,20 @@ function launch(
   let storedRuns: Array<Record<string, unknown>> = [...seedRuns];
   let manualRunSeq = 0;
   let pendingIntentResult: Record<string, unknown> | null = null;
+
+  /** The stand-in plan the "assistant" derives from the user's document. */
+  function planForDocument(input: string): Record<string, unknown> {
+    const onlyNinetyFive = input.includes("95");
+    return {
+      ...draft,
+      cronExpr: onlyNinetyFive ? "0 15 * * *" : "0 10 * * *",
+      scheduleHumanZh: onlyNinetyFive ? "每天 下午 3:00" : "每天 上午 10:00",
+      scheduleHumanEn: onlyNinetyFive ? "Daily at 15:00" : "Daily at 10:00",
+      expectedResult: onlyNinetyFive
+        ? "① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明"
+        : "① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间",
+    };
+  }
 
   /** A run without its full result, as the history list receives it. */
   function summaryOf(run: Record<string, unknown>): Record<string, unknown> {
@@ -185,6 +258,12 @@ function launch(
     height: 740,
     clock: options.clock === undefined ? null : { time: options.clock },
     modules: {
+      "nsh/desktop": {
+        isAvailable: true,
+        "Menu.setApplicationMenu": (items: unknown) => {
+          applicationMenu = items as CapturedMenuItem[] | null;
+        },
+      },
       "chrono-native": {
         "ChronoCore.initRuntime": () =>
           JSON.stringify({ ok: true, webhookPort: 19820, dbPath: "/tmp/chrono-test.db" }),
@@ -214,10 +293,14 @@ function launch(
         },
         "ChronoCore.pollEvents": () =>
           JSON.stringify({ changedTaskIds: [], runningTaskIds: [] }),
-        "ChronoCore.parseIntent": (_userInput: string, _locale: string) =>
-          JSON.stringify({ ok: true, draft, errorMessage: null }),
-        "ChronoCore.startParseIntent": (_userInput: string, _locale: string) => {
-          pendingIntentResult = { ok: true, draft, errorMessage: null };
+        "ChronoCore.parseIntent": (userInput: string, _locale: string) =>
+          JSON.stringify({ ok: true, draft: planForDocument(userInput), errorMessage: null }),
+        "ChronoCore.startParseIntent": (userInput: string, _locale: string) => {
+          pendingIntentResult = {
+            ok: true,
+            draft: planForDocument(userInput),
+            errorMessage: null,
+          };
           return JSON.stringify({ ok: true, jobId: "job-parse" });
         },
         "ChronoCore.refineIntent": (draftJson: string, feedback: string, _locale: string) => {
@@ -252,6 +335,11 @@ function launch(
           return JSON.stringify({ ok: true, jobId: "job-refine" });
         },
         "ChronoCore.pollIntentJob": (_jobId: string) => {
+          // A held plan reports itself still running until the test lets it
+          // finish, as a real job the assistant has not answered yet does.
+          if (options.holdIntent?.running()) {
+            return JSON.stringify({ status: "running" });
+          }
           const result = pendingIntentResult;
           pendingIntentResult = null;
           return JSON.stringify(
@@ -392,14 +480,24 @@ test("renders the task board", async () => {
   const texts = app.texts();
   expect(texts).toContain("如期");
   expect(texts).toContain("还没有安排任何任务");
-  expect(texts).toContain("设置");
   expect(texts).toContain("已安排的任务");
   expect(texts).toContain("0 项");
-  expect(texts).toContain("仅在应用打开时按时自动运行");
+  expect(texts).not.toContain("仅在应用打开时按时自动运行");
   expect(texts).toContain("+ 新建任务");
   expect(app.shows("id:task-empty-cta")).toBe(true);
   // The way in lives in the header, never under the list.
   expect(app.shows("id:task-quick-create")).toBe(true);
+  // The group title and the count sit on the button's own centre line.
+  const count = app.layout("id:task-count");
+  const create = app.layout("id:task-quick-create");
+  if (count === null || create === null) {
+    throw new Error("the board header did not lay out");
+  }
+  expect(
+    Math.abs(count.y + count.height / 2 - (create.y + create.height / 2)),
+  ).toBeLessThanOrEqual(2);
+  // Settings lives behind the title bar's gear, not among the tabs.
+  expect(app.shows("id:nav-settings-btn")).toBe(true);
 });
 
 test("the header button opens the composer", async () => {
@@ -411,7 +509,7 @@ test("the header button opens the composer", async () => {
 
   expect(app.shows("id:create-view")).toBe(true);
   expect(app.shows("id:task-list")).toBe(false);
-  expect(app.texts()).toContain("下一步");
+  expect(app.texts()).toContain("生成方案");
 });
 
 test("shows the OpenCode status at the top right of the title bar", async () => {
@@ -443,6 +541,36 @@ test("shows each routine with the schedule in words", async () => {
   expect(app.shows("id:task-empty")).toBe(false);
   expect(app.shows("id:task-card-task-oil")).toBe(true);
   expect(app.shows("id:task-run-task-oil")).toBe(true);
+
+  // Both stats are one inline row: a muted label and its value on the same
+  // line, the two rows sharing the card's single bottom band.
+  const nextStat = app.layout("id:task-next-run-task-oil");
+  const latestStat = app.layout("id:task-latest-run-task-oil");
+  const nextLabel = app.layout("id:task-next-run-task-oil >> text:下次执行");
+  const nextValue = app.layout("id:task-next-run-task-oil >> text:暂无计划");
+  const latestLabel = app.layout("id:task-latest-run-task-oil >> text:最近一次");
+  const latestValue = app.layout("id:task-latest-run-task-oil >> text:已完成");
+  if (
+    nextStat === null ||
+    latestStat === null ||
+    nextLabel === null ||
+    nextValue === null ||
+    latestLabel === null ||
+    latestValue === null
+  ) {
+    throw new Error("the card metadata did not lay out");
+  }
+
+  // Each row is a single 18-point caption line, never a stacked column.
+  expect(nextStat.height).toBeLessThanOrEqual(18);
+  expect(latestStat.height).toBeLessThanOrEqual(18);
+  // The label leads its value on the same baseline.
+  expect(nextLabel.x).toBeLessThan(nextValue.x);
+  expect(Math.abs(nextLabel.y - nextValue.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(latestLabel.y - latestValue.y)).toBeLessThanOrEqual(1);
+  // The two stats share one line, left and right.
+  expect(Math.abs(nextStat.y - latestStat.y)).toBeLessThanOrEqual(1);
+  expect(latestStat.x).toBeGreaterThan(nextStat.x + nextStat.width - 1);
 
   // The internal rule is never shown, only the human sentence.
   expect(texts).not.toContain("0 10 * * *");
@@ -1124,7 +1252,7 @@ test("turns the external quick link on and resets it", async () => {
   await app.waitUntil(() => app.texts().includes("已生成新的快捷链接，旧链接不再有效"));
 });
 
-test("edits a routine's name and plan in place from the edit dialog", async () => {
+test("edits the name and original document, then refreshes the plan", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
@@ -1136,22 +1264,33 @@ test("edits a routine's name and plan in place from the edit dialog", async () =
 
   await app.waitFor("id:edit-task-dialog");
   // The settings sheet tucks itself away and the dialog starts from the
-  // routine's own name and both halves of its plan, all directly editable.
+  // routine's own name, its original document and its polished plan.
   expect(app.shows("id:detail-settings-sheet")).toBe(false);
   expect(app.value("id:edit-title-input")).toBe("深圳与杭州每日油价查询");
-  expect(app.value("id:edit-what-it-does-input")).toBe(
+  expect(app.value("id:edit-what-input")).toBe(
     "采集深圳、杭州两地当日最新的 92、95、98 号汽油价格，按油品标号逐行整理。",
   );
-  expect(app.value("id:edit-expected-result-input")).toBe(
-    "① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间",
-  );
+  expect(app.texts()).toContain("① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间");
+  expect(app.texts()).toContain("刷新预期结果");
+  // The plan is a read-only preview, never a third input.
+  expect(app.shows("id:edit-expected-preview")).toBe(true);
+  expect(app.shows("id:edit-expected-result-input")).toBe(false);
 
   await app.clear("id:edit-title-input");
   await app.type("id:edit-title-input", "每日油价速览");
-  await app.clear("id:edit-what-it-does-input");
-  await app.type("id:edit-what-it-does-input", "只整理深圳当天的 95 号汽油价格");
-  await app.clear("id:edit-expected-result-input");
-  await app.type("id:edit-expected-result-input", "一行价格，加一句涨跌说明");
+  await app.clear("id:edit-what-input");
+  await app.type("id:edit-what-input", "只整理深圳当天的 95 号汽油价格");
+
+  // Typing a new document leaves the old plan alone until the refresh runs.
+  expect(app.texts()).toContain("① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间");
+
+  await app.press("id:edit-refresh-button");
+  await app.waitUntil(() =>
+    app.texts().includes("① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明"),
+  );
+  expect(app.texts()).toContain("每天 下午 3:00");
+  expect(app.value("id:edit-what-input")).toBe("只整理深圳当天的 95 号汽油价格");
+
   await app.press("id:edit-save");
   await app.waitUntil(() => !app.shows("id:edit-task-dialog"));
 
@@ -1160,15 +1299,16 @@ test("edits a routine's name and plan in place from the edit dialog", async () =
   expect(texts).toContain("每日油价速览");
   expect(app.shows("id:task-detail")).toBe(true);
 
-  // The rewritten plan reaches the detail sheet after saving.
+  // The saved routine keeps the user's document and the refreshed plan.
   await app.press("id:detail-more");
   await app.waitFor("id:detail-settings-sheet");
   expect(app.texts()).toContain("只整理深圳当天的 95 号汽油价格");
-  expect(app.texts()).toContain("一行价格，加一句涨跌说明");
+  expect(app.texts()).toContain("① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明");
 });
 
-test("re-understands an edit in one sentence and saves it", async () => {
-  const app = await launch(true, [sampleTask()], [sampleRun()]);
+test("the edit preview scrolls instead of growing the dialog", async () => {
+  const longPlan = "① 一张两地油价对比表".repeat(40);
+  const app = await launch(true, [sampleTask({ expectedResult: longPlan })], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
@@ -1178,29 +1318,12 @@ test("re-understands an edit in one sentence and saves it", async () => {
   await app.press("id:detail-edit");
   await app.waitFor("id:edit-task-dialog");
 
-  await app.type("id:edit-feedback-input", "改成每天下午三点");
-  await app.press("id:edit-refine-button");
-  await app.waitUntil(
-    () => app.value("id:edit-title-input") === "深圳与杭州每日油价查询（已调整）",
-  );
-
-  // The editable fields follow the re-understood plan before anything is saved.
-  const refined = app.texts();
-  expect(refined).toContain("每天 下午 3:00");
-  expect(app.value("id:edit-what-it-does-input")).toBe(
-    "只保留 95 号汽油的当日价格（改成每天下午三点）",
-  );
-  expect(app.value("id:edit-expected-result-input")).toBe(
-    "① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明",
-  );
-
-  await app.press("id:edit-save");
-  await app.waitUntil(() => !app.shows("id:edit-task-dialog"));
-
-  const texts = app.texts();
-  expect(texts).toContain("已更新「深圳与杭州每日油价查询（已调整）」");
-  expect(texts).toContain("深圳与杭州每日油价查询（已调整）");
-  expect(texts).toContain("每天 下午 3:00");
+  const preview = app.layout("id:edit-expected-preview");
+  if (preview === null) throw new Error("the expected-result preview did not lay out");
+  // The long plan scrolls inside the card rather than stretching the dialog
+  // past the window.
+  expect(preview.height).toBeLessThanOrEqual(300);
+  expect(app.shows("id:edit-expected-preview")).toBe(true);
 });
 
 test("deletes a routine after a confirmation", async () => {
@@ -1231,30 +1354,138 @@ test("blocks the sections until OpenCode is found", async () => {
   expect(texts).toContain("需要先安装 OpenCode 才能开始");
   expect(texts).not.toContain("设置");
   expect(app.shows("id:recheck-button")).toBe(true);
+  // The gear belongs to the main canvas alone.
+  expect(app.shows("id:nav-settings-btn")).toBe(false);
 });
 
-test("opens the settings view", async () => {
+test("opens the settings view from the title bar gear", async () => {
   const app = await launch();
-  await app.press("设置");
+  await app.wait(100);
+  await app.press("id:nav-settings-btn");
   const texts = app.texts();
   expect(texts).toContain("界面语言");
   expect(texts).toContain("默认模型");
   expect(texts).toContain("关闭窗口时留在顶部菜单栏");
+
+  // Updates and About left the view: the app menu owns them now.
+  expect(app.shows("id:settings-check-update-row")).toBe(false);
+  expect(app.shows("id:settings-about-row")).toBe(false);
+
+  // The gear shows its accent-tinted active state while Settings is open.
+  expect(app.viewStyle("nav-settings-btn")?.backgroundColor).toBe("#4e9f7e24");
+  expect(app.spanStyle("text:\u2699\uFE0E")?.color).toBe("#72c4a1ff");
+
+  // Settings owns the whole canvas: the Header and its tabs are gone, along
+  // with the board's scroll.
+  expect(app.shows("id:header-divider")).toBe(false);
+  expect(app.shows("id:main-scroll")).toBe(false);
+  expect(app.shows("id:settings-scroll")).toBe(true);
+  expect(app.accessibility("role:tab[任务]")).toBeNull();
+  expect(app.accessibility("role:tab[新建]")).toBeNull();
 });
 
-test("opens the About dialog from the settings row", async () => {
+test("the gear toggles settings back to the board", async () => {
   const app = await launch();
   await app.wait(100);
-  await app.press("设置");
 
-  expect(app.shows("id:settings-about-row")).toBe(true);
-  await app.press("id:settings-about-row");
-  await app.waitFor("id:about-dialog");
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+
+  // A second press closes Settings and the Header comes back on Tasks.
+  await app.press("id:nav-settings-btn");
+  await app.waitUntil(() => !app.shows("id:settings-view"));
+  expect(app.shows("id:task-list")).toBe(true);
+  expect(app.shows("id:header-divider")).toBe(true);
+  expect(app.accessibility("role:tab[任务]")?.selected).toBe(true);
+});
+
+test("settings remembers whether Tasks or New opened it", async () => {
+  const app = await launch();
+  await app.wait(100);
+  await app.press("新建");
+  await app.waitFor("id:create-view");
+
+  // The gear opens Settings from the composer, hiding the Header.
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  expect(app.shows("id:create-view")).toBe(false);
+  expect(app.accessibility("role:tab[新建]")).toBeNull();
+
+  // The back control returns to New, not to the board it never came from.
+  await app.press("id:settings-back");
+  await app.waitUntil(() => !app.shows("id:settings-view"));
+  expect(app.shows("id:create-view")).toBe(true);
+  expect(app.shows("id:task-list")).toBe(false);
+  expect(app.accessibility("role:tab[新建]")?.selected).toBe(true);
+
+  // The active gear works as a second way out, and it remembers New too.
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  await app.press("id:nav-settings-btn");
+  await app.waitUntil(() => !app.shows("id:settings-view"));
+  expect(app.shows("id:create-view")).toBe(true);
+  expect(app.accessibility("role:tab[新建]")?.selected).toBe(true);
+});
+
+test("the Settings header's back button returns to the board", async () => {
+  const app = await launch();
+  await app.wait(100);
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+
+  // The heading's pure-icon back control always leads out of Settings.
+  await app.press("id:settings-back");
+  await app.waitUntil(() => !app.shows("id:settings-view"));
+  expect(app.shows("id:task-list")).toBe(true);
+  expect(app.accessibility("role:tab[任务]")?.selected).toBe(true);
+});
+
+test("the gear opens settings from a task's detail page", async () => {
+  const app = await launch(true, [sampleTask()]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  expect(app.shows("id:task-detail")).toBe(false);
+
+  // The detail page was left behind: closing Settings lands on the board.
+  await app.press("id:nav-settings-btn");
+  await app.waitUntil(() => !app.shows("id:settings-view"));
+  expect(app.shows("id:task-list")).toBe(true);
+  expect(app.shows("id:task-detail")).toBe(false);
+});
+
+test("the OpenCode status opens settings from a task's detail page", async () => {
+  const app = await launch(true, [sampleTask()]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+
+  await app.press("id:opencode-status");
+  await app.waitFor("id:settings-view");
+  expect(app.shows("id:task-detail")).toBe(false);
+});
+
+test("names the app version in the app menu's About item", async () => {
+  const app = await launch();
+  await app.wait(100);
+
+  // The About item carries the version, and Check for Updates stays below it.
+  expect(aboutMenuItem().label).toBe("关于如期 (v0.0.2)");
+  expect(checkUpdatesMenuItem().label).toBe("检查更新…");
+});
+
+test("renders the About dialog with its credits and closes it with its button", async () => {
+  const app = await openAboutDialog();
 
   const texts = app.texts();
+  // The title names the app once in the current language; the version sits
+  // directly beneath it, never the other language's name.
   expect(texts).toContain("如期");
-  expect(texts).toContain("Cadence");
-  expect(texts).toContain("v0.0.1");
+  expect(texts).not.toContain("Cadence");
+  expect(texts).toContain("v0.0.2");
   expect(texts).toContain("依赖的开源项目");
   expect(texts).toContain("原生桌面应用框架");
   expect(texts).toContain("本地智能理解与执行引擎");
@@ -1262,21 +1493,15 @@ test("opens the About dialog from the settings row", async () => {
   expect(texts).toContain("本地定时规则与时间计算");
   expect(texts).toContain("本地快捷链接触发服务");
   expect(texts).toContain("可选协作的浏览器增强");
-});
 
-test("closes the About dialog with its button or Escape", async () => {
-  const app = await launch();
-  await app.wait(100);
-  await app.press("设置");
-
-  await app.press("id:settings-about-row");
-  await app.waitFor("id:about-dialog");
   await app.press("id:about-close");
   await app.waitUntil(() => !app.shows("id:about-dialog"));
   expect(app.shows("id:about-dialog")).toBe(false);
+});
 
-  await app.press("id:settings-about-row");
-  await app.waitFor("id:about-dialog");
+test("closes the About dialog with Escape", async () => {
+  const app = await openAboutDialog();
+
   await app.keyboard.press("escape");
   await app.waitUntil(() => !app.shows("id:about-dialog"));
   expect(app.shows("id:about-dialog")).toBe(false);
@@ -1284,7 +1509,7 @@ test("closes the About dialog with its button or Escape", async () => {
 
 test("switching the appearance repaints the window", async () => {
   const app = await launch();
-  await app.press("设置");
+  await app.press("id:nav-settings-btn");
 
   expect(app.viewStyle("app-root")?.backgroundColor).toBe("#151618ff");
 
@@ -1297,7 +1522,7 @@ test("switching the appearance repaints the window", async () => {
 
 test("switching the language updates the interface", async () => {
   const app = await launch();
-  await app.press("设置");
+  await app.press("id:nav-settings-btn");
 
   // The language select shows the current choice; pressing it opens the list.
   await app.press("简体中文");
@@ -1306,43 +1531,55 @@ test("switching the language updates the interface", async () => {
   const texts = app.texts();
   expect(texts).toContain("Language");
   expect(texts).toContain("Appearance");
-  expect(texts).toContain("Tasks");
+  expect(texts).toContain("Settings");
   // The select's own trigger follows the stored choice too.
   expect(texts).toContain("English");
+
+  // Leaving Settings brings the Header back in the new language.
+  await app.press("id:settings-back");
+  await app.waitUntil(() => !app.shows("id:settings-view"));
+  expect(app.texts()).toContain("Tasks");
 });
 
-test("the two-step form creates a routine from a filled plan", async () => {
+test("creates a routine from the original document and a polished plan", async () => {
   const app = await launch();
   await app.wait(100);
   await app.press("新建");
 
-  // Step one is three plain fields on the canvas, with one next action.
-  expect(app.shows("id:create-step-form")).toBe(true);
-  expect(app.shows("id:create-step-review")).toBe(false);
-  expect(app.texts()).toContain("任务名称（可选）");
-  expect(app.texts()).toContain("预期产出（可选）");
+  // One quiet form: a name, the user's own document, and one plan action.
+  expect(app.shows("id:create-form")).toBe(true);
   expect(app.value("id:create-title-input")).toBe("");
+  expect(app.value("id:create-input")).toBe("");
+  expect(app.texts()).toContain("它在做什么");
+  expect(app.texts()).toContain("生成方案");
+  expect(app.shows("id:intent-expected-result")).toBe(false);
 
   await app.type("id:create-title-input", "每日油价速览");
   await app.type("id:create-input", "每天早上十点，把深圳和杭州的汽油价格整理成一张表");
-  await app.type("id:create-expected-input", "一张对比表，附一句涨跌说明");
   expect(app.value("id:create-input")).toContain("汽油");
 
   await app.press("id:create-submit");
-  await app.waitFor("id:create-step-review");
+  await app.waitFor("id:intent-expected-result");
 
-  // Step two replaces the large inputs with the recognised, editable plan.
-  expect(app.shows("id:create-step-form")).toBe(false);
+  // The plan is read-only, carries the natural-language trigger time, and
+  // never replaces the document above it.
   expect(app.texts()).toContain("每天 上午 10:00");
-  expect(app.value("id:intent-title-input")).toBe("每日油价速览");
-  expect(app.value("id:intent-what-it-does")).toContain("获取深圳、杭州两地当日最新油价");
-  expect(app.value("id:intent-expected-result")).toContain("一张两地油价对比表");
+  expect(app.texts()).toContain("① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间");
+  expect(app.texts()).toContain("刷新");
+  expect(app.value("id:create-input")).toBe("每天早上十点，把深圳和杭州的汽油价格整理成一张表");
 
-  // The fields are edited in place, then the routine is created directly.
-  await app.clear("id:intent-what-it-does");
-  await app.type("id:intent-what-it-does", "只整理深圳当天的 95 号汽油价格");
-  await app.clear("id:intent-expected-result");
-  await app.type("id:intent-expected-result", "一行价格，加一句涨跌说明");
+  // Editing the document leaves the old plan alone until the refresh runs.
+  await app.clear("id:create-input");
+  await app.type("id:create-input", "每天下午三点，只整理深圳 95 号汽油的价格");
+  expect(app.texts()).toContain("① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间");
+
+  await app.press("id:create-submit");
+  await app.waitUntil(() =>
+    app.texts().includes("① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明"),
+  );
+  expect(app.texts()).toContain("每天 下午 3:00");
+  expect(app.value("id:create-input")).toBe("每天下午三点，只整理深圳 95 号汽油的价格");
+
   await app.press("id:confirm-create");
   await app.waitFor("id:task-list");
 
@@ -1350,61 +1587,104 @@ test("the two-step form creates a routine from a filled plan", async () => {
   expect(app.texts()).toContain("每日油价速览");
   expect(app.shows("id:create-view")).toBe(false);
 
-  // The edited plan reached the routine's own detail sheet.
+  // The routine's sheet keeps both documents apart: the user's own wording
+  // and the polished plan, never the assistant's restatement of the request.
   await app.press("id:task-card-task-1");
   await app.waitFor("id:task-detail");
   await app.press("id:detail-more");
   await app.waitFor("id:detail-settings-sheet");
   const sheet = app.texts();
-  expect(sheet).toContain("只整理深圳当天的 95 号汽油价格");
-  expect(sheet).toContain("一行价格，加一句涨跌说明");
+  expect(sheet).toContain("每天下午三点，只整理深圳 95 号汽油的价格");
+  expect(sheet).toContain("① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明");
+  expect(sheet).not.toContain("获取深圳、杭州两地当日最新油价，按标号逐行整理");
 });
 
-test("step two can go back to the first step without losing the answers", async () => {
+test("an unfilled name is taken from the generated plan", async () => {
   const app = await launch();
   await app.wait(100);
   await app.press("新建");
 
-  await app.type("id:create-title-input", "每日油价速览");
   await app.type("id:create-input", "每天早上十点，把深圳和杭州的汽油价格整理成一张表");
-  await app.type("id:create-expected-input", "一张对比表，附一句涨跌说明");
   await app.press("id:create-submit");
-  await app.waitFor("id:create-step-review");
+  await app.waitFor("id:intent-expected-result");
 
-  await app.press("id:create-back-step");
-  await app.waitFor("id:create-step-form");
-
-  // Back on step one, every answer is exactly where it was left.
-  expect(app.shows("id:create-step-review")).toBe(false);
-  expect(app.value("id:create-title-input")).toBe("每日油价速览");
-  expect(app.value("id:create-input")).toContain("深圳和杭州的汽油价格");
-  expect(app.value("id:create-expected-input")).toBe("一张对比表，附一句涨跌说明");
-
-  // Continuing again returns to the same editable plan.
-  await app.press("id:create-submit");
-  await app.waitFor("id:create-step-review");
-  expect(app.value("id:intent-title-input")).toBe("每日油价速览");
+  // The plan supplies the name only because the user left it blank.
+  await app.press("id:confirm-create");
+  await app.waitFor("id:task-list");
+  expect(app.texts()).toContain("深圳与杭州每日油价查询");
 });
 
-test("re-planning from step two recalculates the time and keeps the fields editable", async () => {
+test("the plan stays read-only and the refresh keeps the original document", async () => {
   const app = await launch();
   await app.wait(100);
   await app.press("新建");
-  await app.type("id:create-input", "每个工作日九点半写美股简报");
+
+  await app.type("id:create-input", "每天早上十点，把深圳和杭州的汽油价格整理成一张表");
   await app.press("id:create-submit");
-  await app.waitFor("id:create-step-review");
+  await app.waitFor("id:intent-expected-result");
 
-  await app.type("id:refine-input", "换成下午三点");
-  await app.press("id:refine-action");
-  await app.waitUntil(() => app.texts().includes("每天 下午 3:00"));
+  // The expected result is a card, not another editable field.
+  expect(app.shows("id:intent-expected-result")).toBe(true);
+  expect(app.shows("id:intent-expected-input")).toBe(false);
 
-  // The recalculated plan lands in the same editable fields, never a bubble.
-  expect(app.value("id:intent-title-input")).toBe("深圳与杭州每日油价查询（已调整）");
-  expect(app.value("id:intent-what-it-does")).toBe(
-    "只保留 95 号汽油的当日价格（换成下午三点）",
+  await app.type("id:create-input", "，再附一句涨跌说明");
+  await app.press("id:create-submit");
+  await app.waitUntil(() => app.texts().includes("每天 上午 10:00"));
+
+  // The document still holds exactly what the user wrote.
+  expect(app.value("id:create-input")).toBe(
+    "每天早上十点，把深圳和杭州的汽油价格整理成一张表，再附一句涨跌说明",
   );
-  expect(app.value("id:intent-expected-result")).toBe(
-    "① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明",
-  );
-  expect(app.shows("id:create-step-form")).toBe(false);
+  expect(app.shows("id:intent-expected-result")).toBe(true);
+});
+
+test("keeps the draft and the running plan across tab switches", async () => {
+  const plan = holdPlan();
+  const app = await launch(true, [], [], {
+    clock: new Date(2026, 0, 5, 9, 30).getTime(),
+    holdIntent: plan,
+  });
+  await app.wait(100);
+  await app.press("新建");
+
+  const document = "每天早上十点，把深圳和杭州的汽油价格整理成一张表";
+  await app.type("id:create-input", document);
+  await app.press("id:create-submit");
+
+  // The assistant is still thinking: the action waits, busy.
+  expect(app.enabled("id:create-submit")).toBe(false);
+  expect(app.accessibility("id:create-submit")?.busy).toBe(true);
+
+  // Browsing the task board keeps the work visible with a quiet dot.
+  await app.press("任务");
+  expect(app.shows("id:task-list")).toBe(true);
+  expect(app.shows("id:nav-create-busy-dot")).toBe(true);
+
+  // Back on New, the document and the busy state are exactly as left.
+  await app.press("新建");
+  expect(app.value("id:create-input")).toBe(document);
+  expect(app.enabled("id:create-submit")).toBe(false);
+  expect(app.accessibility("id:create-submit")?.busy).toBe(true);
+
+  // The answer arrives while Settings shows. Settings hides the Header (and
+  // with it the busy dot), but the plan keeps generating in the background.
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  expect(app.shows("id:create-view")).toBe(false);
+  expect(app.shows("id:nav-create-busy-dot")).toBe(false);
+  plan.release();
+  await app.wait(100);
+
+  // Settings was opened from New, so its back control returns to New with
+  // the draft and the freshly generated plan intact.
+  await app.press("id:settings-back");
+  await app.waitUntil(() => !app.shows("id:settings-view"));
+  expect(app.shows("id:create-view")).toBe(true);
+  expect(app.value("id:create-input")).toBe(document);
+  await app.waitFor("id:intent-expected-result");
+  expect(app.shows("id:intent-expected-result")).toBe(true);
+  expect(app.texts()).toContain("① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间");
+  expect(app.shows("id:confirm-create")).toBe(true);
+  expect(app.enabled("id:confirm-create")).toBe(true);
+  expect(app.shows("id:nav-create-busy-dot")).toBe(false);
 });

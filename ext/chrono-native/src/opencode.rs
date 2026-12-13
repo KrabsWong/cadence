@@ -2,13 +2,16 @@
 //! then the task execution engine that runs scheduled tasks.
 //!
 //! Cadence never shows the user a cron expression, a prompt, or a JSON
-//! document. Intent parsing turns a sentence into an [`IntentDraft`], keeps
-//! the model's answer inside a sentinel-delimited block, and tolerates the
-//! ways models wander off format: a sentinel block, then a fenced code block,
-//! then the outermost JSON object in the answer. A failed parse or an
-//! unusable schedule is retried once with corrective feedback; after that the
-//! caller gets an [`IntentError`] whose [`IntentError::friendly_message`] is
-//! ready to show as it is.
+//! document. Intent parsing turns a sentence into an [`IntentDraft`] that
+//! carries two documents side by side: `summaryHuman`, the user's original
+//! request restated (the “what it does” they may edit later), and
+//! `expectedResult`, the polished, execution-ready plan the scheduled run
+//! follows. The model's answer stays inside a sentinel-delimited block, and
+//! the parser tolerates the ways models wander off format: a sentinel block,
+//! then a fenced code block, then the outermost JSON object in the answer. A
+//! failed parse or an unusable schedule is retried once with corrective
+//! feedback; after that the caller gets an [`IntentError`] whose
+//! [`IntentError::friendly_message`] is ready to show as it is.
 //!
 //! Task execution builds an output-shaped prompt from a task's instruction,
 //! runs it, and reads the answer through three tolerant layers: a structured
@@ -22,7 +25,7 @@
 //! and the rest wait in a first-in-first-out queue on background threads.
 //!
 //! The command shape is always `<opencode> run --model <model> <prompt>`,
-//! run with a timeout (60 seconds for intent work, 1800 for task executions).
+//! run with a timeout (300 seconds for intent work, 1800 for task executions).
 //! Nothing here opens the database directly; the execution engine is handed
 //! the database path so background workers can record their runs.
 
@@ -48,7 +51,7 @@ pub const RESULT_START: &str = "<<<CHRONO_RESULT_START>>>";
 pub const RESULT_END: &str = "<<<CHRONO_RESULT_END>>>";
 
 /// How long one `opencode run` may take before it is killed.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// How long one task execution may take before it is stopped.
 pub const DEFAULT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(1800);
@@ -83,12 +86,16 @@ pub struct IntentDraft {
     /// The instruction handed to OpenCode when the task fires.
     #[serde(alias = "task_prompt")]
     pub task_prompt: String,
-    /// What the task will do, written for the user to check before
-    /// confirming. Two to six sentences; never a single compressed line.
+    /// A faithful restatement of the user's own request — the “what it does”
+    /// document they check and may edit later; never the assistant's summary
+    /// of it. Two to six sentences, or structured paragraphs for a detailed
+    /// specification.
     #[serde(alias = "summary_human")]
     pub summary_human: String,
-    /// What the task will deliver, written for the user to check before
-    /// confirming: the final shape, its core parts and the scope it covers.
+    /// The polished, execution-ready plan derived from `summary_human`: the
+    /// deliverable's exact shape, its core parts, columns or sections, data
+    /// sources, measurement basis and disclaimers. This is the spec the
+    /// scheduled run follows.
     #[serde(alias = "expected_result")]
     pub expected_result: String,
     /// `table`, `report`, or `summary`.
@@ -216,24 +223,39 @@ pub fn parse_prompt(user_input: &str, locale: &str) -> String {
              for `table`, lock exact 2–4 short column names, state what homogeneous items belong in rows, and state \
              that forecasts/summaries/remarks go in `note` (never as extra rows or wide text columns); \
              for `report`, lock exact section headings and up to 3 key metric names.\n\
-             - summaryHuman: the task's “what it does”, written for the user to check before confirming, in their \
-             language, with no developer words such as cron, JSON, prompt, API, field or markdown. Say what will be \
-             collected or processed, which metrics and which time window it covers, and the steps in order. Write 2 \
-             to 6 complete sentences; line breaks are welcome, never squeeze it into one vague line.\n\
-             - expectedResult: the task's “expected result”, written for the user to check before confirming, in \
-             their language. Say the final deliverable's form (a table, a short brief, a checklist…), which core \
-             parts it contains (number them ①②③ when there are several), and the scope and length boundaries \
-             (row count, section count, time range, caveats). No developer words either.\n\
+             - summaryHuman: a faithful restatement of the user's own request — the “what it does” document they \
+             check and may edit later. Keep the user's wording, scope, objects and constraints; smooth the language \
+             only, never replace their request with your own summary. No developer words such as cron, JSON, prompt, \
+             API, field or markdown. Match the length and granularity to the user's input: 2–4 crisp sentences for a \
+             short request, or structured numbered/bulleted paragraphs for a multi-section professional specification. \
+             Never flatten a detailed spec into a vague summary.\n\
+             - expectedResult: the polished, execution-ready plan for this routine — the single spec the scheduled \
+             run will follow, written for the user to check, in their language. It must be precise, complete and \
+             directly actionable: state the deliverable's exact form (table / brief / checklist / report) and, when \
+             the user gave one, the exact title format; then every required section or part, numbered ①②③, with the \
+             exact table column names or section headings, judgment labels and risk tiers, data sources and \
+             measurement basis, time windows, missing-data handling, citation rules and disclaimers. Carry every \
+             stock ticker, ETF symbol, index, metric, threshold and date window verbatim. Never compress with \
+             \"etc.\", \"key items\" or \"and so on\". No developer words either.\n\
              - outputMode: exactly one of table (data compared row by row), report (a longer analysis) or summary (a short answer)\n\
              - iconType: exactly one of amber, sage or slate\n\
              \n\
              Hard rules (never break them):\n\
-             1. Only add, never drop. When the user's sentence is short, actively polish it and fill in a reasonable \
-             scope and a clear delivery structure. When the user gives a detailed, long request (specific metrics, \
-             targets, time windows, data sources, definition boundaries, disclaimers, command paths and so on), keep \
-             100% of it and organize it clearly — never compress it into a vague one-liner and never lose a detail.\n\
+             1. Only add, never drop — polish for precision, NEVER summarize away detail. Polishing means clarifying structure, unifying \
+             terminology, removing ambiguity, and filling gaps for short requests — NOT shortening a detailed spec. \
+             Preserve every concrete entity verbatim across taskPrompt, summaryHuman, and expectedResult: every \
+             stock ticker, ETF symbol, index name, numeric parameter & time window (e.g. 2Y/10Y/30Y, 5/20/60-day, \
+             20/50/100/200-day), named indicator (RSI, MACD, VIX, SKEW, FedWatch, etc.), data source list, \
+             numbered section structure, judgment labels, risk levels, local file paths/commands, and disclaimers. \
+             NEVER replace concrete lists with vague phrases like \"key tickers\", \"major ETFs\", or \"etc.\".\n\
              2. summaryHuman and expectedResult are exactly the two parts the user reads to check the plan: plain, \
-             complete language only. Never mention JSON, field names, prompts, APIs, cron or markdown syntax there.\n\
+             accurate, complete language only. summaryHuman is the user's original document restated, expectedResult \
+             is the execution spec handed to the agent. Never mention JSON, field names, prompts, APIs, cron or \
+             markdown syntax there.\n\
+             3. expectedResult must stand on its own: an executor that sees only this plan can reproduce exactly the \
+             result the user asked for, with no missing scope, column, section or disclaimer.\n\
+             4. Follow the user's explicit output language requirement (e.g. if the user asks for Chinese output, \
+             write title, summaryHuman, and expectedResult consistently in Chinese).\n\
              \n\
              Answer exactly in this shape:\n\
              {RESULT_START}\n\
@@ -259,18 +281,24 @@ pub fn parse_prompt(user_input: &str, locale: &str) -> String {
              明确查询对象、数据口径、执行步骤，并**锁定固定输出结构**以保证每次执行结果稳定：\
              若 outputMode 为 table，必须在 taskPrompt 中明确写死 2～4 个简短固定列名、说明每行只放同类主数据，并明确把调价预告/总结/备注放进 note 而不是塞成表格行或长文本列；\
              若 outputMode 为 report，必须在 taskPrompt 中明确写死固定的小节标题清单与核心指标名称。\n\
-             - summaryHuman：任务的「执行内容」，面向用户核对，使用用户语言，不要出现 cron、JSON、prompt、接口、字段、markdown 这类研发黑话。\
-             写清会采集或处理什么、覆盖哪些指标与时间窗口、按什么步骤执行；用 2～6 句完整的话写出来，可以换行，绝不要压成一句笼统的话。\n\
-             - expectedResult：任务的「预期产出」，面向用户核对，使用用户语言。\
-             写清最终交付形式（一张表、一份简报、一份清单……）、包含哪几个核心部分（有多项时用 ①②③ 编号），以及口径与篇幅边界（行数、小节数、时间范围、免责声明等）。同样不要出现研发黑话。\n\
+             - summaryHuman：用户原始需求的忠实复述，也就是任务「在做什么」的文档，面向用户核对，之后也可能由用户直接修改。\
+             保留用户原话里的范围、对象、限制与语气，只做通顺化，绝不用你自己的概括替换用户的需求。不要出现 cron、JSON、prompt、接口、字段、markdown 这类研发黑话。\
+             篇幅与用户输入的信息密度成正比：短句需求精炼润色为 2～4 句；多章节、多标的的专业长需求必须用清晰的分段/编号完整展开，绝不要硬压成笼统概括。\n\
+             - expectedResult：任务的「预期执行方案」——这是真正驱动定时执行的高精度规范，面向用户核对，使用用户语言，必须完整、精确、可直接照做。\
+             写清最终交付形式（表格 / 简报 / 清单 / 报告）、标题格式（若用户有要求）、每一项必含章节或核心部分（用 ①②③ 编号）、\
+             表格固定列名或报告固定小节标题、判断标签与风险分级、数据源与统计口径、时间窗口、缺失数据处理、来源引用与免责声明；\
+             用户提到的具体股票代码/ETF/指数、指标名、数值参数与时间窗口、章节结构、数据源名单、本地路径与命令必须逐项写全，严禁用「等」「若干」模糊带过。同样不要出现研发黑话。\n\
              - outputMode：只能是 table（适合逐行对比的数据）、report（适合长文分析）或 summary（适合简短结论）之一\n\
              - iconType：只能是 amber、sage 或 slate 之一\n\
              \n\
-             两条硬规则（绝不可违背）：\n\
-             1. 只增不减、绝不吞细节。用户给的是短句时，要主动润色，补全合理范围与清晰的交付结构；\
-             用户给的是详细长需求（含具体指标、标的、时间窗口、数据源、口径边界、免责声明、命令路径等）时，必须 100% 完整保留并清晰梳理，绝不压缩成笼统的一句话，也绝不丢掉任何一个细节。\n\
-             2. summaryHuman 与 expectedResult 就是用户核对方案时读到的两段话，只能用朴素、完整的话来写。\
+             四条硬规则（绝不可违背）：\n\
+             1. 只增不减、绝不吞细节：润色是为了更精准，绝不是做缩写或摘要。用户给的是短句时，主动补全合理范围与交付结构；\
+             用户给的是详细长需求时，必须 100% 完整保留并清晰梳理，绝不压缩成笼统的一句话。对用户提到的所有高精度实体——包括具体股票代码/ETF/指数、数值参数与时间窗口（如 2Y/10Y/30Y、5/20/60 日、20/50/100/200 日）、专业指标名、数据源名单、章节编号与结构、判断标签与风险等级、本地路径或命令参数、免责与缺失数据口径——必须在 taskPrompt、summaryHuman 与 expectedResult 中逐项精准保留，严禁用「等代表标的 / 等核心指标 / 若干板块」做模糊概括。\n\
+             2. summaryHuman 与 expectedResult 就是用户核对方案时读到的两段话，只能用朴素、精准、完整的话来写：\
+             summaryHuman 是用户原始需求的忠实复述，expectedResult 是随后真正交给执行 Agent 的执行规范。\
              这两段里绝不能出现 JSON、字段名、prompt、接口、cron、markdown 语法等研发黑话。\n\
+             3. expectedResult 必须自足：执行 Agent 只看这一份方案，也能完整复现用户要的结果，不缺少任何范围、列名、章节或免责声明。\n\
+             4. 严格保持语言一致：若用户明确指定输出语言（例如要求中文输出），则 title、summaryHuman 与 expectedResult 统一使用该语言，避免标题与正文语种割裂。\n\
              \n\
              请严格按下面的格式输出：\n\
              {RESULT_START}\n\
@@ -300,12 +328,17 @@ pub fn refine_prompt(previous: &IntentDraft, feedback: &str, locale: &str) -> St
              - Keep every part the user did not ask to change exactly as it is.\n\
              - Apply the feedback only where it matters (time, scope, what to look up, presentation).\n\
              - When the feedback adds or changes content, update taskPrompt, summaryHuman and expectedResult to match.\n\
-             - Only add, never drop: keep every metric, target, time window, data source, definition boundary, \
-             disclaimer and command path the draft already carries, and organize it clearly instead of shortening it.\n\
-             - summaryHuman stays the plain “what it does” the user checks: what is collected or processed, which \
-             metrics and time window, and the steps in order; 2 to 6 complete sentences, never one vague line.\n\
-             - expectedResult stays the plain “expected result” the user checks: the deliverable's form, its core \
-             parts (number them ①②③ when there are several) and the scope and length boundaries.\n\
+             - Only add, never drop — polish for precision, NEVER summarize away detail: preserve every stock ticker, ETF, index, numeric \
+             window, indicator, data source, numbered section, judgment label, risk tier, disclaimer and command path \
+             the draft already carries instead of replacing them with vague generalizations.\n\
+             - summaryHuman stays the faithful restatement of the user's original request, the “what it does” \
+             document they check and may edit later: keep their scope, objects and constraints, matching the draft's \
+             full granularity with clear paragraphs or numbered items rather than squeezing into a few vague lines. \
+             Never replace their request with your own summary.\n\
+             - expectedResult stays the polished, execution-ready plan the scheduled run follows: the deliverable's \
+             form, its core parts (number them ①②③ when there are several), exact column names or section headings, \
+             judgment labels, risk tiers, data sources, time windows, missing-data handling and disclaimers, in full \
+             detail. It must stand on its own as the execution spec.\n\
              - Never mention JSON, field names, prompts, APIs, cron or markdown syntax inside summaryHuman or \
              expectedResult.\n\
              - Keep cronExpr the same unless the user changed the timing.\n\
@@ -334,9 +367,12 @@ pub fn refine_prompt(previous: &IntentDraft, feedback: &str, locale: &str) -> St
              - 用户没有要求改变的部分，保持原样。\n\
              - 只按补充意见调整相关字段（时间、范围、要查询的内容、呈现方式等）。\n\
              - 补充意见丰富了执行内容时，同步更新 taskPrompt、summaryHuman 与 expectedResult。\n\
-             - 只增不减：草稿里已有的指标、标的、时间窗口、数据源、口径边界、免责声明和命令路径都要原样保留并梳理清楚，绝不为了简短而删减。\n\
-             - summaryHuman 仍然是给用户核对的「执行内容」：写清采集或处理什么、覆盖哪些指标与时间窗口、按什么步骤执行；用 2～6 句完整的话，绝不要压成一句笼统的话。\n\
-             - expectedResult 仍然是给用户核对的「预期产出」：写清交付形式、包含哪几个核心部分（有多项时用 ①②③ 编号）以及口径与篇幅边界。\n\
+             - 只增不减，润色是为了更精准，绝不做缩写：草稿里已有的具体股票代码/ETF/指数、时间窗口、指标名、数据源、章节结构、判断标签、风险分级、免责声明和命令路径必须逐项精准保留，严禁用「等核心标的/等指标」模糊概括。\n\
+             - summaryHuman 仍然是用户原始需求的忠实复述，也就是给用户核对、之后可能直接修改的「在做什么」文档：\
+             保留用户的范围、对象与限制，篇幅与草稿的信息密度匹配，可用清晰分段/编号完整展开，绝不硬压成几句笼统的话，也绝不用你的概括替换用户的需求。\n\
+             - expectedResult 仍然是真正驱动定时执行的高精度方案：写清交付形式、包含哪几个核心部分（有多项时用 ①②③ 编号）、\
+             固定列名或小节标题、判断标签与风险分级、数据源与口径、时间窗口、缺失数据处理与免责声明，必须完整、可直接照做，\
+             并且能独立成立——执行 Agent 只看这一份方案就能复现用户要的结果。\n\
              - summaryHuman 与 expectedResult 里绝不能出现 JSON、字段名、prompt、接口、cron、markdown 语法等研发黑话。\n\
              - 用户没有提到时间时，保持原来的 cronExpr 不变。\n\
              - scheduleHumanZh、scheduleHumanEn、outputMode、iconType 每次都要给出，并与草稿其他部分保持一致。\n\
@@ -813,7 +849,9 @@ pub struct ParsedExecution {
 /// What one task execution needs to know.
 #[derive(Debug, Clone, Copy)]
 pub struct ExecutionTask<'a> {
-    /// The task's instruction, as the user confirmed it.
+    /// The task's instruction: its polished plan (`expectedResult`), which is
+    /// what `task_prompt` stores. The user's original document is never sent
+    /// in its place.
     pub task_prompt: &'a str,
     /// `table`, `report`, or `summary`.
     pub output_mode: &'a str,
@@ -2086,8 +2124,11 @@ mod tests {
         assert!(zh.contains("outputMode"));
         // The two hard rules that keep the user's details intact.
         assert!(zh.contains("只增不减、绝不吞细节"));
-        assert!(zh.contains("预期产出"));
+        assert!(zh.contains("预期执行方案"));
         assert!(zh.contains("研发黑话"));
+        // The document and the polished plan are asked for as separate things.
+        assert!(zh.contains("原始需求的忠实复述"));
+        assert!(zh.contains("执行 Agent 只看这一份方案"));
 
         let en = parse_prompt("every day at ten, fuel prices", "en-US");
         assert!(en.contains(RESULT_START));
@@ -2095,7 +2136,9 @@ mod tests {
         assert!(en.contains("cronExpr"));
         assert!(en.contains("expectedResult"));
         assert!(en.contains("Only add, never drop"));
-        assert!(en.contains("expected result"));
+        assert!(en.contains("execution-ready plan"));
+        assert!(en.contains("faithful restatement of the user's own request"));
+        assert!(en.contains("stand on its own"));
 
         let draft = sample_draft();
         let refined_zh = refine_prompt(&draft, "改成每个工作日九点半", "zh-CN");

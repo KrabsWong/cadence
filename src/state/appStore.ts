@@ -44,6 +44,13 @@ export type TabKey = "tasks" | "create" | "settings";
 
 export const activeTab = signal<TabKey>("tasks");
 
+/**
+ * The section that showed before Settings opened. Settings is a full-canvas
+ * page, so leaving it returns to the board or the composer the user came
+ * from rather than always landing on Tasks.
+ */
+export const lastTabBeforeSettings = signal<"tasks" | "create">("tasks");
+
 /** The task whose detail is open, if any. */
 export const selectedTaskId = signal<string | null>(null);
 
@@ -120,7 +127,19 @@ export function clearToast(): void {
 /* ------------------------------------------------------------------ */
 
 export function setActiveTab(tab: TabKey): void {
+  // Entering Settings remembers where from; Settings itself is never the
+  // section to come back to.
+  if (tab === "settings") {
+    const current = activeTab();
+    if (current !== "settings") lastTabBeforeSettings.set(current);
+  }
   activeTab.set(tab);
+}
+
+/** Leaves Settings for the section the user came from (`tasks` or `create`). */
+export function exitSettings(): void {
+  if (activeTab() !== "settings") return;
+  setActiveTab(lastTabBeforeSettings());
 }
 
 export function selectTask(taskId: string | null): void {
@@ -323,6 +342,14 @@ export function closeTaskDetail(): void {
 /** Asks the detail page to reload its history and focus the newest run. */
 export function requestDetailRefresh(): void {
   detailRefreshTick.update((value) => value + 1);
+}
+
+/** Incremented when the main board scroll should jump back to the top. */
+export const mainScrollTopTick = signal(0);
+
+/** Scrolls the main canvas back to y = 0 (e.g. after switching steps). */
+export function scrollMainToTop(): void {
+  mainScrollTopTick.update((value) => value + 1);
 }
 
 /** The routine currently awaiting a delete confirmation dialog, if any. */

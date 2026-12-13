@@ -70,9 +70,9 @@ export default function DetailTopBar(props: { history?: JSX.Element }) {
     return settings()?.locale === "en" ? english || chinese : chinese || english;
   }
 
-  /** What the routine does in plain words: the plan the user confirmed, the
-   *  short sentence they typed, or the title when both are empty. The
-   *  internal task prompt handed to OpenCode never reaches the sheet. */
+  /** The user's original document: what the routine does in their own words.
+   *  The polished plan never replaces it, and the internal task prompt handed
+   *  to OpenCode never reaches the sheet. */
   function currentDescription(): string {
     const task = currentTask();
     if (task === undefined) return "";
@@ -82,8 +82,9 @@ export default function DetailTopBar(props: { history?: JSX.Element }) {
     return input.length > 0 ? input : task.title.trim();
   }
 
-  /** What the routine promises to deliver, or an empty string when it has
-   *  no such note yet (a task made before the two-part plan existed). */
+  /** The assistant's polished, execution-ready plan for the routine, or an
+   *  empty string when there is none yet (a task made before the two-part
+   *  plan existed). */
   function currentExpectedResult(): string {
     return (currentTask()?.expectedResult ?? "").trim();
   }
@@ -410,7 +411,9 @@ function TaskSettingsSheet(props: {
       {/* The middle scrolls; the header above and the actions below stay
           fixed, so even a very long routine can never push the footer off
           the window. The first line starts flush with the viewport and the
-          top edge never bounces, so `它在做什么` is always fully readable. */}
+          top edge never bounces, so `它在做什么` is always fully readable.
+          That first block is the user's own document; the polished plan
+          rests right below it, never over it. */}
       <Scroll
         testID="detail-settings-scroll"
         style={{ maxHeight: 310, flexShrink: 1 }}
