@@ -9,11 +9,12 @@
  * own.
  */
 
-import { Scroll, Text, View, effect, mount } from "nsh";
+import { Image, Scroll, Text, View, effect, mount } from "nsh";
 import type { ScrollRef } from "nsh";
 import { Button, Dialog, Tab, Tabs, TitleBar } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
+import appIcon from "./assets/icon.png";
 import {
   activeTab,
   booting,
@@ -315,28 +316,35 @@ function Header() {
         flexShrink: 0,
       }}
     >
-      <View style={{ flexShrink: 1 }}>
-        <Text
-          style={{
-            fontSize: typography.display,
-            lineHeight: lineHeights.display,
-            fontWeight: 600,
-            letterSpacing: -0.4,
-            color: palette().textPrimary,
-          }}
-        >
-          {t("appName")}
-        </Text>
-        <Text
-          style={{
-            marginTop: 2,
-            fontSize: typography.caption,
-            lineHeight: lineHeights.caption,
-            color: palette().textTertiary,
-          }}
-        >
-          {t("appSubtitle")}
-        </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexShrink: 1, minWidth: 0 }}>
+        <Image
+          testID="header-app-icon"
+          src={appIcon}
+          style={{ width: 40, height: 40, borderRadius: 9, flexShrink: 0 }}
+        />
+        <View style={{ flexShrink: 1, minWidth: 0 }}>
+          <Text
+            style={{
+              fontSize: typography.display,
+              lineHeight: lineHeights.display,
+              fontWeight: 600,
+              letterSpacing: -0.4,
+              color: palette().textPrimary,
+            }}
+          >
+            {t("appName")}
+          </Text>
+          <Text
+            style={{
+              marginTop: 2,
+              fontSize: typography.caption,
+              lineHeight: lineHeights.caption,
+              color: palette().textTertiary,
+            }}
+          >
+            {t("appSubtitle")}
+          </Text>
+        </View>
       </View>
 
       <Tabs

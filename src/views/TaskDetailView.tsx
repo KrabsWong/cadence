@@ -5,10 +5,11 @@
  * (`DetailTopBar`) with the title, the history stepper and the quick actions,
  * then a full-width hairline, then the reading Scroll. Only that last part
  * moves, so the title, history and actions stay put at the bottom of a long
- * report. The history is one quiet line with a stepper; pressing it opens an
- * official Popover with a vertical, scrollable list that scales to hundreds
- * of runs. The result area is a single card surface that renders the three
- * shapes the core stores (table, report, Markdown), and turns a running,
+ * report. The history is one quiet card on the toolbar's line — a dot, the
+ * run's time, its position and a chevron that turns as the list opens; it
+ * opens an official Popover with a vertical, scrollable list that scales to
+ * hundreds of runs. The result area is a single card surface that renders the
+ * three shapes the core stores (table, report, Markdown), and turns a running,
  * failed or interrupted run into one calm infoSoft/warnSoft block.
  *
  * The component body runs once; every changing value is read inside JSX so
@@ -45,7 +46,7 @@ import {
 } from "../state/appStore";
 import { lineHeights, radii, typography } from "../theme/tokens";
 import DetailTopBar from "./DetailTopBar";
-
+import { historyChevronStyle } from "./historyChevron";
 
 /* ------------------------------------------------------------------ */
 /* Shapes read from the stored result                                  */
@@ -624,8 +625,8 @@ function HistoryBar(props: {
             role="button"
             accessibilityLabel={t("historyOpenHint")}
             accessibilityState={{ expanded: props.open }}
-            style={historyTriggerStyle()}
-            hoverStyle={{ backgroundColor: palette().cardHover }}
+            style={historyTriggerStyle(props.open)}
+            hoverStyle={{ backgroundColor: palette().secondaryButtonHover }}
           >
             <View
               style={{
@@ -660,16 +661,14 @@ function HistoryBar(props: {
                     })}
               </Text>
             </View>
-            <Text
-              style={{
-                flexShrink: 0,
-                fontSize: 15,
-                lineHeight: 18,
-                color: palette().textSecondary,
-              }}
+            {/* The chevron turns around its own middle: the box is square and
+                centers the glyph, so the open state points up in place. */}
+            <View
+              testID="history-trigger-arrow"
+              style={historyChevronStyle(props.open)}
             >
-              ▾
-            </Text>
+              <Text style={historyTriggerArrowGlyphStyle()}>▾</Text>
+            </View>
           </View>
         }
       >
@@ -1135,7 +1134,8 @@ function Note(props: { text: string }) {
 /* Styles                                                              */
 /* ------------------------------------------------------------------ */
 
-/** A single line of quiet text: no capsule, no surface, no rule. */
+/** The bar itself is only a row: no surface, no rule. The handle inside it
+ *  carries the quiet card that makes the control legible. */
 function historyBarStyle(): ViewStyle {
   return {
     height: 28,
@@ -1150,20 +1150,34 @@ function historyBarStyle(): ViewStyle {
   };
 }
 
-function historyTriggerStyle(): ViewStyle {
+/** The handle: a soft segment at rest, and a firmer recessed tone under the
+ *  pointer or while the list is open — so hovering and opening always read as
+ *  one step up from the default in both themes, never as a step back toward
+ *  the canvas. It keeps its own padding, so its left edge lines up with the
+ *  page's other content rather than hanging outside it. */
+function historyTriggerStyle(open: boolean): ViewStyle {
   return {
     flex: 1,
     minWidth: 0,
     height: 28,
-    marginLeft: -8,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
     paddingHorizontal: 8,
     paddingVertical: 0,
-    borderRadius: 6,
-    backgroundColor: "transparent",
+    borderRadius: radii.control,
+    backgroundColor: open ? palette().secondaryButtonHover : palette().segment,
+  };
+}
+
+/** The chevron glyph: one quiet character, its line as tall as the box that
+ *  turns it, so the square stays 16 points. */
+function historyTriggerArrowGlyphStyle(): TextStyle {
+  return {
+    fontSize: 15,
+    lineHeight: 16,
+    color: palette().textSecondary,
   };
 }
 

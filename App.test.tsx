@@ -2,6 +2,7 @@
 // must not decide what the UI test sees, so the `chrono-native` calls are
 // replaced by a small stand-in that answers like the Rust core.
 import { expect, open, test } from "nsh/test";
+import { HISTORY_CHEVRON_TURN_MS, historyChevronStyle } from "./src/views/historyChevron";
 
 /** One stored routine, shaped as the Rust core serializes it. */
 function sampleTask(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -176,6 +177,8 @@ function launch(
   options: {
     clock?: number;
     draft?: Record<string, unknown>;
+    /** The appearance the stored settings start in. */
+    theme?: "light" | "dark";
     /** Keeps the plan job running until the test releases it. */
     holdIntent?: { running: () => boolean };
   } = {},
@@ -185,7 +188,7 @@ function launch(
 
   let stored: Record<string, unknown> = {
     locale: "zh-CN",
-    theme: "dark",
+    theme: options.theme ?? "dark",
     opencodeModel: "opencode-go/deepseek-v4.1-flash",
     browserBoostEnabled: true,
     hideOnClose: true,
@@ -500,6 +503,22 @@ test("renders the task board", async () => {
   expect(app.shows("id:nav-settings-btn")).toBe(true);
 });
 
+test("shows the app icon to the left of the header title", async () => {
+  const app = await launch();
+  await app.wait(100);
+
+  expect(app.shows("id:header-app-icon")).toBe(true);
+
+  const icon = app.layout("id:header-app-icon");
+  const title = app.layout("text:如期");
+  if (icon === null || title === null) {
+    throw new Error("the header brand did not lay out");
+  }
+  expect(icon.width).toBe(40);
+  expect(icon.height).toBe(40);
+  expect(icon.x + icon.width).toBeLessThanOrEqual(title.x);
+});
+
 test("the header button opens the composer", async () => {
   const app = await launch();
   await app.wait(100);
@@ -708,6 +727,118 @@ test("keeps the title on the first line and the history in the fixed toolbar", a
 
   // The history is one line on the canvas, not a framed capsule.
   expect(app.viewStyle("id:history-bar")?.backgroundColor).toBeUndefined();
+});
+
+test("gives the history handle a quiet surface and turns its chevron", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  await app.waitUntil(() => app.texts().includes("1/1"));
+
+  // The bar stays a quiet transparent line, while the handle it holds reads
+  // as one soft segment: a surface that keeps the page's left edge.
+  const bar = app.layout("id:history-bar");
+  const trigger = app.layout("id:history-trigger");
+  if (bar === null || trigger === null) {
+    throw new Error("the history handle did not lay out");
+  }
+  const surface = app.viewStyle("id:history-trigger");
+  expect(app.viewStyle("id:history-bar")?.backgroundColor).toBeUndefined();
+  expect(surface?.backgroundColor).toBe("#1f2024ff");
+  expect(surface?.backgroundColor).not.toBe("transparent");
+  expect(trigger.x).toBeGreaterThanOrEqual(bar.x);
+  expect(trigger.x).toBe(bar.x);
+  expect(trigger.height).toBe(28);
+  expect(trigger.width).toBeGreaterThan(0);
+
+  // The chevron rests pointing down, set to turn about its own middle. The
+  // harness reads a view's background only, so the rotation and its
+  // transition come from the factory the handle itself draws the box with.
+  const rested = historyChevronStyle(false);
+  expect(rested.transform).toEqual([{ rotate: "0deg" }]);
+  expect(rested.transitionProperty).toBe("transform");
+  expect(rested.transitionDuration).toBe(HISTORY_CHEVRON_TURN_MS);
+  expect(rested.transitionDuration).toBe(180);
+  expect(rested.transitionTimingFunction).toBe("ease-out");
+  expect(rested.width).toBe(16);
+  expect(rested.height).toBe(16);
+  expect(rested.alignItems).toBe("center");
+  expect(rested.justifyContent).toBe("center");
+  expect(rested.flexShrink).toBe(0);
+  expect(historyChevronStyle(true).transform).toEqual([{ rotate: "180deg" }]);
+  expect(historyChevronStyle(true).transitionProperty).toBe("transform");
+
+  const arrow = app.layout("id:history-trigger-arrow");
+  if (arrow === null) {
+    throw new Error("the history chevron did not lay out");
+  }
+  expect(arrow.width).toBe(16);
+  expect(arrow.height).toBe(16);
+  // The glyph keeps its own quiet 15-point tone inside the square.
+  const glyph = app.spanStyle("id:history-trigger-arrow >> text:▾");
+  expect(glyph.fontSize).toBe(15);
+  expect(glyph.lineHeight).toBe(16);
+  expect(glyph.color).toBe("#a1a1aaff");
+  expect(app.accessibility("id:history-trigger")?.expanded).toBe(false);
+
+  // Under the pointer the handle takes the firmer tone, one clear step above
+  // the quiet default; leaving it restores the default.
+  await app.hover("id:history-trigger");
+  await app.wait(20);
+  expect(app.viewStyle("id:history-trigger")?.backgroundColor).toBe("#2f3036ff");
+  await app.hover("id:detail-title");
+  await app.wait(20);
+  expect(app.viewStyle("id:history-trigger")?.backgroundColor).toBe("#1f2024ff");
+
+  // Opening the list turns it up to that same firmer tone.
+  await app.press("id:history-trigger");
+  await app.waitFor("id:history-list");
+  expect(app.accessibility("id:history-trigger")?.expanded).toBe(true);
+  expect(historyChevronStyle(true).transform).toEqual([{ rotate: "180deg" }]);
+  expect(app.viewStyle("id:history-trigger")?.backgroundColor).toBe("#2f3036ff");
+
+  // Pressing the handle again closes the list and lets it fall back down to
+  // the quiet default.
+  await app.press("id:history-trigger");
+  await app.waitUntil(() => !app.shows("id:history-list"));
+  await app.hover("id:detail-title");
+  await app.wait(20);
+  expect(app.accessibility("id:history-trigger")?.expanded).toBe(false);
+  expect(historyChevronStyle(false).transform).toEqual([{ rotate: "0deg" }]);
+  expect(app.viewStyle("id:history-trigger")?.backgroundColor).toBe("#1f2024ff");
+});
+
+test("keeps the history handle's hover and open tones darker than default in light", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()], { theme: "light" });
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  await app.waitUntil(() => app.texts().includes("1/1"));
+
+  // The default handle sits on a soft warm segment, quieter than the canvas.
+  expect(app.viewStyle("id:history-trigger")?.backgroundColor).toBe("#eceae4ff");
+
+  // Hovering takes a deeper warm tone: clearly more present than the default
+  // rather than melting back into the canvas.
+  await app.hover("id:history-trigger");
+  await app.wait(20);
+  expect(app.viewStyle("id:history-trigger")?.backgroundColor).toBe("#e2dfd8ff");
+  await app.hover("id:detail-title");
+  await app.wait(20);
+  expect(app.viewStyle("id:history-trigger")?.backgroundColor).toBe("#eceae4ff");
+
+  // Opening holds that same deeper tone, in the same direction as hover.
+  await app.press("id:history-trigger");
+  await app.waitFor("id:history-list");
+  expect(app.viewStyle("id:history-trigger")?.backgroundColor).toBe("#e2dfd8ff");
+
+  // Closing returns to the soft default.
+  await app.press("id:history-trigger");
+  await app.waitUntil(() => !app.shows("id:history-list"));
+  await app.hover("id:detail-title");
+  await app.wait(20);
+  expect(app.viewStyle("id:history-trigger")?.backgroundColor).toBe("#eceae4ff");
 });
 
 test("keeps the detail toolbar fixed while only the result scrolls", async () => {
@@ -1473,7 +1604,7 @@ test("names the app version in the app menu's About item", async () => {
   await app.wait(100);
 
   // The About item carries the version, and Check for Updates stays below it.
-  expect(aboutMenuItem().label).toBe("关于如期 (v0.0.2)");
+  expect(aboutMenuItem().label).toBe("关于如期 (v0.0.3)");
   expect(checkUpdatesMenuItem().label).toBe("检查更新…");
 });
 
@@ -1485,7 +1616,7 @@ test("renders the About dialog with its credits and closes it with its button", 
   // directly beneath it, never the other language's name.
   expect(texts).toContain("如期");
   expect(texts).not.toContain("Cadence");
-  expect(texts).toContain("v0.0.2");
+  expect(texts).toContain("v0.0.3");
   expect(texts).toContain("依赖的开源项目");
   expect(texts).toContain("原生桌面应用框架");
   expect(texts).toContain("本地智能理解与执行引擎");
