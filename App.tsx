@@ -9,7 +9,7 @@
  * own.
  */
 
-import { Image, Scroll, Text, View, effect, mount } from "nsh";
+import { Image, Scroll, Text, View, effect, mount, signal } from "nsh";
 import type { ScrollRef } from "nsh";
 import { Button, Dialog, Tab, Tabs, TitleBar } from "nsh/base";
 import { Window } from "nsh/desktop";
@@ -20,16 +20,19 @@ import {
   booting,
   bootstrap,
   cancelDeleteTask,
-  closeTaskDetail,
+  cancelRunTask,
   confirmDeleteTask,
+  confirmRunTask,
   deletingTask,
   exitSettings,
   mainScrollTopTick,
   opencodeInstalled,
   palette,
   pendingDeleteTask,
+  pendingRunTask,
   selectedTaskId,
   setActiveTab,
+  startingRunTask,
   startEventPolling,
   toast,
 } from "./src/state/appStore";
@@ -45,6 +48,7 @@ import PreflightView from "./src/views/PreflightView";
 import SettingsView from "./src/views/SettingsView";
 import TaskDetailView from "./src/views/TaskDetailView";
 import TaskListView from "./src/views/TaskListView";
+import { createPageEnterMotion } from "./src/views/pageMotion";
 
 function App() {
   // Runs once after the first frame; `bootstrap` ignores later calls.
@@ -225,19 +229,32 @@ function MainCanvas() {
   const inDetail = () => activeTab() === "tasks" && selectedTaskId() !== null;
   const inSettings = () => activeTab() === "settings";
   let mainScroll: ScrollRef | null = null;
+  // The first frame stays still, so starting up never blinks. Once the user
+  // has opened a detail page, Settings or another tab, every page that takes
+  // over the canvas — and every page returned to — fades in on mount.
+  const hasNavigated = signal(false);
+  let lastTab: TabKey = activeTab();
+  effect(() => {
+    const tab = activeTab();
+    if (tab === "settings" || selectedTaskId() !== null || tab !== lastTab) {
+      hasNavigated.set(true);
+    }
+    lastTab = tab;
+  });
+
   effect(() => {
     activeTab();
     mainScrollTopTick();
     mainScroll?.scrollTo({ x: 0, y: 0, animated: false });
   });
 
-  // The gear opens Settings from any section (leaving a detail page first)
-  // and closes it back to the section the user came from on a second press.
+  // The gear opens Settings from any section — a detail page included, which
+  // stays selected behind Settings — and closes it back to the section the
+  // user came from on a second press.
   function toggleSettings(): void {
     if (inSettings()) {
       exitSettings();
     } else {
-      closeTaskDetail();
       setActiveTab("settings");
     }
   }
@@ -246,42 +263,23 @@ function MainCanvas() {
     <View testID="app-root" style={{ flex: 1, backgroundColor: palette().background }}>
       <StatusTitleBar
         onPress={() => {
-          closeTaskDetail();
           setActiveTab("settings");
         }}
         onSettingsPress={toggleSettings}
       />
       {/* The board and the composer share the fixed Header. Settings is its
-          own full-canvas page, so it hides both the Header and this canvas. */}
+          own full-canvas page, so it hides both the Header and this canvas.
+          The whole branch fades in when a detail or Settings page closes. */}
       <If when={!inDetail() && !inSettings()}>
-        <Header />
-        {/* The scroll edge: a full-width hairline between the fixed header
-            and the scrolling board, so the content passes beneath it. */}
-        <View
-          testID="header-divider"
-          style={{ height: 1, flexShrink: 0, backgroundColor: palette().divider }}
-        />
-        <If when={activeTab() !== "create"}>
-          <View style={{ flex: 1, paddingHorizontal: 22 }}>
-            <Scroll
-              ref={(node) => {
-                mainScroll = node;
-              }}
-              style={{ flex: 1 }}
-              testID="main-scroll"
-              scrollbar={false}
-            >
-              <View style={{ paddingTop: 12 }}>
-                <If when={activeTab() === "tasks"}>
-                  <TaskListView />
-                </If>
-              </View>
-            </Scroll>
-          </View>
-        </If>
-        <If when={activeTab() === "create"}>
-          <CreateTaskView />
-        </If>
+        {() => (
+          <HomeShell
+            animate={hasNavigated()}
+            navigated={() => hasNavigated()}
+            onScrollRef={(node) => {
+              mainScroll = node;
+            }}
+          />
+        )}
       </If>
       {/* The detail page owns the whole canvas: its fixed top bar stays put
           while only the reading area inside `TaskDetailView` scrolls. It is
@@ -295,9 +293,56 @@ function MainCanvas() {
         <SettingsView />
       </If>
       <DeleteTaskDialog />
+      <RunTaskDialog />
       <EditTaskDialog />
       <AboutDialog />
       <ToastLayer />
+    </View>
+  );
+}
+
+/**
+ * The board and the composer behind one fixed Header. It mounts whenever
+ * neither a detail page nor Settings owns the canvas, so `animate` lets the
+ * very first startup stay still while every return from a page fades in.
+ */
+function HomeShell(props: {
+  animate: boolean;
+  navigated: () => boolean;
+  onScrollRef: (node: ScrollRef | null) => void;
+}) {
+  const enterMotion = props.animate ? createPageEnterMotion() : null;
+  return (
+    <View
+      testID="home-view"
+      style={{ flex: 1, ...(enterMotion ? enterMotion.style : {}) }}
+    >
+      <Header />
+      {/* The scroll edge: a full-width hairline between the fixed header
+          and the scrolling board, so the content passes beneath it. */}
+      <View
+        testID="header-divider"
+        style={{ height: 1, flexShrink: 0, backgroundColor: palette().divider }}
+      />
+      <If when={activeTab() !== "create"}>
+        <View style={{ flex: 1, paddingHorizontal: 22 }}>
+          <Scroll
+            ref={props.onScrollRef}
+            style={{ flex: 1 }}
+            testID="main-scroll"
+            scrollbar={false}
+          >
+            <View style={{ paddingTop: 12 }}>
+              <If when={activeTab() === "tasks"}>
+                {() => <TaskListView animate={props.navigated()} />}
+              </If>
+            </View>
+          </Scroll>
+        </View>
+      </If>
+      <If when={activeTab() === "create"}>
+        <CreateTaskView />
+      </If>
     </View>
   );
 }
@@ -542,6 +587,144 @@ function DeleteTaskDialog() {
               }}
             >
               {deletingTask() ? t("deleteDeleting") : t("deleteConfirmAction")}
+            </Text>
+          </Button>
+        </View>
+      </View>
+    </Dialog>
+  );
+}
+
+function RunTaskDialog() {
+  const target = () => pendingRunTask();
+  return (
+    <Dialog
+      testID="run-confirm"
+      open={target() !== null}
+      role="alertdialog"
+      animation="fade"
+      accessibilityLabel={t("runConfirmTitle", { title: target()?.title ?? "" })}
+      accessibilityDescription={t("runConfirmDesc")}
+      onOpenChange={(event) => {
+        if (!event.open) cancelRunTask();
+      }}
+      backdropStyle={{
+        backgroundColor: "#00000080",
+      }}
+      style={{
+        position: "absolute",
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        alignItems: "center",
+        justifyContent: "center",
+        paddingHorizontal: 24,
+        backgroundColor: "transparent",
+      }}
+    >
+      <View
+        style={{
+          width: 348,
+          maxWidth: "100%",
+          padding: 20,
+          gap: 10,
+          borderRadius: radii.card,
+          backgroundColor: palette().overlay,
+          borderWidth: 1,
+          borderColor: palette().border,
+          boxShadow: "0 20px 56px #00000070",
+        }}
+      >
+        <Text
+          style={{
+            fontSize: typography.title,
+            lineHeight: lineHeights.title,
+            fontWeight: 600,
+            color: palette().textPrimary,
+          }}
+        >
+          {t("runConfirmTitle", { title: target()?.title ?? "" })}
+        </Text>
+        <Text
+          style={{
+            fontSize: typography.body,
+            lineHeight: lineHeights.body,
+            color: palette().textSecondary,
+          }}
+        >
+          {t("runConfirmDesc")}
+        </Text>
+        <View
+          style={{
+            marginTop: 10,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            gap: 8,
+          }}
+        >
+          <Button
+            testID="run-confirm-cancel"
+            accessibilityLabel={t("runConfirmCancel")}
+            disabled={startingRunTask()}
+            onPress={cancelRunTask}
+            style={{
+              height: 30,
+              paddingHorizontal: 12,
+              paddingVertical: 0,
+              borderRadius: radii.control,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: palette().card,
+              borderWidth: 1,
+              borderColor: palette().border,
+            }}
+            hoverStyle={{ backgroundColor: palette().cardHover }}
+            disabledStyle={{ opacity: 0.5 }}
+          >
+            <Text
+              style={{
+                fontSize: typography.caption,
+                lineHeight: lineHeights.caption,
+                fontWeight: 500,
+                color: palette().textPrimary,
+              }}
+            >
+              {t("runConfirmCancel")}
+            </Text>
+          </Button>
+          <Button
+            testID="run-confirm-action"
+            accessibilityLabel={t("runConfirmAction")}
+            busy={startingRunTask()}
+            disabled={startingRunTask()}
+            onPress={() => {
+              void confirmRunTask();
+            }}
+            style={{
+              height: 30,
+              paddingHorizontal: 14,
+              paddingVertical: 0,
+              borderRadius: radii.control,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: palette().primaryButton,
+              borderWidth: 1,
+              borderColor: "transparent",
+            }}
+            hoverStyle={{ backgroundColor: palette().primaryButtonHover }}
+            disabledStyle={{ opacity: 0.55 }}
+          >
+            <Text
+              style={{
+                fontSize: typography.caption,
+                lineHeight: lineHeights.caption,
+                fontWeight: 600,
+                color: palette().primaryButtonText,
+              }}
+            >
+              {t("runConfirmAction")}
             </Text>
           </Button>
         </View>

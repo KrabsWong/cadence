@@ -36,11 +36,15 @@ import {
   generateCreatePlan,
 } from "../state/createDraftStore";
 import { lineHeights, radii, typography } from "../theme/tokens";
+import { createPageEnterMotion } from "./pageMotion";
 import TitleTooltip from "./TitleTooltip";
 
 export default function CreateTaskView() {
+  // Every visit to the composer arrives by its own short fade, so switching
+  // tabs feels like a change of place rather than an instant swap.
+  const enterMotion = createPageEnterMotion();
   return (
-    <View testID="create-view" style={{ flex: 1 }}>
+    <View testID="create-view" style={{ flex: 1, ...enterMotion.style }}>
       <Scroll
         testID="create-scroll"
         style={{ flex: 1 }}

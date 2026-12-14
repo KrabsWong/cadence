@@ -18,20 +18,20 @@ import { Text, View } from "nsh";
 import type { TextStyle, ViewStyle } from "nsh";
 import { Button, Switch } from "nsh/base";
 import { t } from "nsh/i18n";
-import * as api from "../api/chrono";
 import type { TaskItem } from "../api/chrono";
 import {
+  askRunTask,
   openTaskDetail,
   palette,
-  refreshTasks,
   runningTaskIds,
   setActiveTab,
   settings,
-  showToast,
   tasks,
   toggleTask,
 } from "../state/appStore";
 import { lineHeights, radii, typography } from "../theme/tokens";
+import { createPageEnterMotion } from "./pageMotion";
+import { switchThumbStyle, switchTrackStyle } from "./switchStyle";
 import TitleTooltip from "./TitleTooltip";
 
 /** The four states the latest-run stat can name. */
@@ -114,24 +114,15 @@ function openCreate(): void {
   setActiveTab("create");
 }
 
-/** Runs a routine once from the board, never opening its page. */
-async function runOnce(taskId: string): Promise<void> {
-  try {
-    const result = await api.runTaskNow(taskId);
-    if (!result.ok) {
-      showToast(t("runNowFailed"));
-      return;
-    }
-    showToast(result.alreadyRunning ? t("runNowAlready") : t("runNowStarted"));
-    await refreshTasks();
-  } catch {
-    showToast(t("runNowFailed"));
-  }
-}
-
-export default function TaskListView() {
+export default function TaskListView(props?: { animate?: boolean }) {
+  // The very first startup stays still; every later arrival on the board,
+  // including a switch back from New, fades in over the same short ease-out.
+  const enterMotion = props?.animate === true ? createPageEnterMotion() : null;
   return (
-    <View testID="task-list" style={{ gap: 12, paddingBottom: 28 }}>
+    <View
+      testID="task-list"
+      style={{ gap: 12, paddingBottom: 28, ...(enterMotion ? enterMotion.style : {}) }}
+    >
       <BoardHeader />
       <If when={tasks().length === 0} else={<TaskCards />}>
         <EmptyBoard />
@@ -210,12 +201,12 @@ function TaskCard(props: { task: () => TaskItem }) {
           testID={`task-run-${props.task().id}`}
           accessibilityLabel={t("taskRunOnceLabel")}
           onPress={() => {
-            void runOnce(props.task().id);
+            askRunTask(props.task());
           }}
-          style={runButtonStyle()}
+          style={runButtonStyle(props.task().enabled)}
           hoverStyle={{ backgroundColor: palette().cardHover }}
         >
-          <Text style={runGlyphStyle()}>▷</Text>
+          <Text style={runGlyphStyle(props.task().enabled)}>▷</Text>
         </Button>
 
         <Switch
@@ -403,7 +394,11 @@ function scheduleStyle(): TextStyle {
   };
 }
 
-function runButtonStyle(): ViewStyle {
+/** The manual run keeps its quiet surface when the routine is live; paused,
+ *  it wears a dashed hairline and dims so it reads as the only way left to
+ *  run, while staying pressable. */
+function runButtonStyle(enabled: boolean): ViewStyle {
+  const p = palette();
   return {
     width: 26,
     height: 26,
@@ -412,14 +407,16 @@ function runButtonStyle(): ViewStyle {
     justifyContent: "center",
     borderRadius: radii.control,
     backgroundColor: "transparent",
+    opacity: enabled ? 1 : 0.55,
+    ...(enabled ? {} : { borderWidth: 1, borderStyle: "dashed" as const, borderColor: p.border }),
   };
 }
 
-function runGlyphStyle(): TextStyle {
+function runGlyphStyle(enabled: boolean): TextStyle {
   return {
     fontSize: 15,
     lineHeight: 20,
-    color: palette().textSecondary,
+    color: enabled ? palette().textSecondary : palette().textTertiary,
   };
 }
 
@@ -505,28 +502,6 @@ function statTimeStyle(): TextStyle {
     fontVariant: ["tabular-nums"],
     color: palette().textTertiary,
     numberOfLines: 1,
-  };
-}
-
-function switchTrackStyle(checked: boolean): ViewStyle {
-  return {
-    width: 38,
-    height: 22,
-    borderRadius: 11,
-    padding: 3,
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: checked ? palette().toggleOn : palette().toggleOff,
-  };
-}
-
-function switchThumbStyle(checked: boolean): ViewStyle {
-  return {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    backgroundColor: "#FFFFFF",
-    transform: checked ? "translateX(16px)" : "translateX(0px)",
   };
 }
 

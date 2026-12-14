@@ -1,8 +1,11 @@
 /**
  * The fixed header of a routine's page, in two tight rows: the way back, the
- * title and its natural-language time first, then the history stepper beside
- * the flat row of light-outline actions (`运行`, `暂停/开启`, `设置`) and
- * the settings sheet behind `设置`.
+ * title (with a quiet paused badge when the routine is off) and its
+ * natural-language time first, then the history stepper beside the flat row
+ * of light-outline actions (`运行`, `设置`) and the settings sheet behind
+ * `设置`. Pausing and resuming lives inside that sheet as a switch beside
+ * the schedule's own next runs, so the schedule and its on/off state sit
+ * together instead of splitting the toolbar.
  *
  * It is the first child of the detail page, outside the reading Scroll, so
  * the title, history and quick actions stay anchored while a long result
@@ -25,24 +28,26 @@ import type { TaskItem } from "../api/chrono";
 import {
   askDeleteTask,
   askEditTask,
+  askRunTask,
   closeTaskDetail,
   palette,
+  pendingRunTask,
   refreshTasks,
-  requestDetailRefresh,
   runningTaskIds,
   selectedTaskId,
   settings,
   showToast,
+  startingRunTask,
   tasks,
 } from "../state/appStore";
 import { lineHeights, radii, typography } from "../theme/tokens";
+import { switchThumbStyle, switchTrackStyle } from "./switchStyle";
 import TitleTooltip from "./TitleTooltip";
 
 /** How many upcoming triggers the sheet lists. */
 const NEXT_RUN_COUNT = 3;
 
 export default function DetailTopBar(props: { history?: JSX.Element }) {
-  const running = signal(false);
   const toggling = signal(false);
   const webhookBusy = signal(false);
   const sheetOpen = signal(false);
@@ -99,34 +104,16 @@ export default function DetailTopBar(props: { history?: JSX.Element }) {
   }
 
   function isRunning(): boolean {
-    return running() || runningTaskIds().includes(currentId());
+    return (
+      runningTaskIds().includes(currentId()) ||
+      (startingRunTask() && pendingRunTask()?.id === currentId())
+    );
   }
 
-  async function runNow(): Promise<void> {
-    const id = currentId();
-    if (running() || id.length === 0) return;
-    running.set(true);
-    try {
-      const result = await api.runTaskNow(id);
-      if (!result.ok) {
-        showToast(t("runNowFailed"));
-        return;
-      }
-      showToast(result.alreadyRunning ? t("runNowAlready") : t("runNowStarted"));
-      await refreshTasks();
-      requestDetailRefresh();
-    } catch {
-      showToast(t("runNowFailed"));
-    } finally {
-      running.set(false);
-    }
-  }
-
-  async function toggleEnabled(): Promise<void> {
+  async function toggleEnabled(enabled: boolean): Promise<void> {
     const id = currentId();
     const task = currentTask();
     if (toggling() || id.length === 0 || task === undefined) return;
-    const enabled = !task.enabled;
     const title = task.title;
     toggling.set(true);
     try {
@@ -149,6 +136,9 @@ export default function DetailTopBar(props: { history?: JSX.Element }) {
   }
 
   async function toggleWebhook(enabled: boolean): Promise<void> {
+    // A routine's quick link can only be turned on while the global switch is
+    // on: the sheet mirrors that here even if the switch somehow fires.
+    if (settings()?.webhookGlobalEnabled === false) return;
     const id = currentId();
     if (webhookBusy() || id.length === 0) return;
     const title = currentTitle();
@@ -250,6 +240,13 @@ export default function DetailTopBar(props: { history?: JSX.Element }) {
           {currentTitle()}
         </Text>
 
+        {/* A paused routine says so once, quietly, right before its time. */}
+        <If when={!isEnabled()}>
+          <Text testID="detail-paused-badge" style={pausedBadgeStyle()}>
+            {t("taskStatusPaused")}
+          </Text>
+        </If>
+
         <Text
           testID="detail-schedule"
           style={detailScheduleStyle()}
@@ -260,7 +257,7 @@ export default function DetailTopBar(props: { history?: JSX.Element }) {
       </View>
 
       {/* Row two is the fixed toolbar: the history stepper on the left and
-          the three quiet actions on the right, all 28 points tall. */}
+          the two quiet actions on the right, all 28 points tall. */}
       <View style={toolbarRowStyle()}>
         <View style={historySlotStyle()}>{props.history}</View>
 
@@ -271,32 +268,16 @@ export default function DetailTopBar(props: { history?: JSX.Element }) {
             busy={isRunning()}
             disabled={isRunning()}
             onPress={() => {
-              void runNow();
+              const target = currentTask();
+              if (target !== undefined && !isRunning()) askRunTask(target);
             }}
-            style={barButtonStyle()}
+            style={runBarButtonStyle(!isEnabled())}
             hoverStyle={{ backgroundColor: palette().cardHover }}
             disabledStyle={{ opacity: 0.55 }}
           >
             <Text style={barGlyphStyle()}>▷</Text>
-            <Text style={barTextStyle()}>
+            <Text style={runBarTextStyle(!isEnabled())}>
               {isRunning() ? t("detailRunning") : t("detailRunShort")}
-            </Text>
-          </Button>
-
-          <Button
-            testID="detail-toggle"
-            accessibilityLabel={isEnabled() ? t("detailPause") : t("detailResume")}
-            busy={toggling()}
-            disabled={toggling()}
-            onPress={() => {
-              void toggleEnabled();
-            }}
-            style={barButtonStyle()}
-            hoverStyle={{ backgroundColor: palette().cardHover }}
-            disabledStyle={{ opacity: 0.55 }}
-          >
-            <Text style={barTextStyle()}>
-              {isEnabled() ? t("detailPause") : t("detailResume")}
             </Text>
           </Button>
 
@@ -329,12 +310,17 @@ export default function DetailTopBar(props: { history?: JSX.Element }) {
               description={currentDescription()}
               expectedResult={currentExpectedResult()}
               enabled={isEnabled()}
+              toggling={toggling()}
               nextRuns={nextRunTimes()}
               webhookEnabled={currentTask()?.webhookEnabled === true}
+              webhookGlobalEnabled={settings()?.webhookGlobalEnabled !== false}
               webhookBusy={webhookBusy()}
               confirming={confirmingDelete()}
               deleting={deleting()}
               onClose={() => sheetOpen.set(false)}
+              onToggleEnabled={(enabled) => {
+                void toggleEnabled(enabled);
+              }}
               onToggleWebhook={(enabled) => {
                 void toggleWebhook(enabled);
               }}
@@ -376,12 +362,16 @@ function TaskSettingsSheet(props: {
   description: string;
   expectedResult: string;
   enabled: boolean;
+  toggling: boolean;
   nextRuns: number[];
   webhookEnabled: boolean;
+  /** The global switch in Settings. Off leaves every routine's link inert. */
+  webhookGlobalEnabled: boolean;
   webhookBusy: boolean;
   confirming: boolean;
   deleting: boolean;
   onClose: () => void;
+  onToggleEnabled: (enabled: boolean) => void;
   onToggleWebhook: (enabled: boolean) => void;
   onCopy: () => void;
   onReset: () => void;
@@ -390,6 +380,11 @@ function TaskSettingsSheet(props: {
   onCancelDelete: () => void;
   onConfirmDelete: () => void;
 }) {
+  /** The link is live only when the routine's switch and the global one agree. */
+  function webhookActive(): boolean {
+    return props.webhookGlobalEnabled && props.webhookEnabled;
+  }
+
   return (
     <View testID="detail-settings-sheet" style={sheetBodyStyle()}>
       <View style={sheetHeaderStyle()}>
@@ -436,6 +431,25 @@ function TaskSettingsSheet(props: {
           </SheetSection>
         </If>
 
+        {/* The schedule's own switch sits with its next runs: turning it off
+            keeps the routine but leaves only the manual run. */}
+        <View style={triggerRowStyle()}>
+          <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+            <Text style={sheetRowTitleStyle()}>{t("scheduleToggleTitle")}</Text>
+            <Text style={sheetHintStyle()}>{t("scheduleToggleDesc")}</Text>
+          </View>
+          <Switch
+            testID="detail-schedule-switch"
+            checked={props.enabled}
+            accessibilityLabel={t("scheduleToggleTitle")}
+            disabled={props.toggling}
+            onChange={(event) => props.onToggleEnabled(event.checked)}
+            style={{ flexShrink: 0 }}
+            trackStyle={switchTrackStyle(props.enabled)}
+            thumbStyle={switchThumbStyle(props.enabled)}
+          />
+        </View>
+
         <SheetSection label={t("settingsNextRuns")}>
           <View testID="detail-settings-next-runs" style={{ gap: 5 }}>
             <If when={!props.enabled}>
@@ -458,45 +472,54 @@ function TaskSettingsSheet(props: {
           <View style={triggerRowStyle()}>
             <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
               <Text style={sheetRowTitleStyle()}>{t("triggerTitle")}</Text>
-              <Text style={sheetHintStyle()}>{t("triggerDesc")}</Text>
+              <Text style={sheetHintStyle()}>
+                {props.webhookGlobalEnabled ? t("triggerDesc") : t("triggerGlobalOffDesc")}
+              </Text>
             </View>
+
+            {/* The two link actions rest right beside the switch, as light
+                glyphs: copying and rotating the token are secondary to the
+                on/off decision and should not read as a second button row. */}
+            <If when={webhookActive()}>
+              <View style={linkIconGroupStyle()}>
+                <Button
+                  testID="detail-copy-link"
+                  accessibilityLabel={t("triggerCopy")}
+                  onPress={props.onCopy}
+                  style={linkIconButtonStyle()}
+                  hoverStyle={{ backgroundColor: palette().cardHover }}
+                >
+                  <Text style={copyIconTextStyle()}>⧉</Text>
+                </Button>
+
+                <Button
+                  testID="detail-reset-link"
+                  accessibilityLabel={t("triggerReset")}
+                  disabled={props.webhookBusy}
+                  onPress={props.onReset}
+                  style={linkIconButtonStyle()}
+                  hoverStyle={{ backgroundColor: palette().cardHover }}
+                  disabledStyle={{ opacity: 0.45 }}
+                >
+                  <Text style={resetIconTextStyle()}>↻</Text>
+                </Button>
+              </View>
+            </If>
+
             <Switch
               testID="detail-webhook-switch"
-              checked={props.webhookEnabled}
+              checked={webhookActive()}
               accessibilityLabel={t("triggerTitle")}
-              disabled={props.webhookBusy}
+              disabled={!props.webhookGlobalEnabled || props.webhookBusy}
               onChange={(event) => props.onToggleWebhook(event.checked)}
-              style={{ flexShrink: 0 }}
-              trackStyle={switchTrackStyle(props.webhookEnabled)}
-              thumbStyle={switchThumbStyle(props.webhookEnabled)}
+              style={{
+                flexShrink: 0,
+                ...(props.webhookGlobalEnabled ? {} : { opacity: 0.45 }),
+              }}
+              trackStyle={switchTrackStyle(webhookActive())}
+              thumbStyle={switchThumbStyle(webhookActive())}
             />
           </View>
-
-          <If when={props.webhookEnabled}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Button
-                testID="detail-copy-link"
-                accessibilityLabel={t("triggerCopy")}
-                onPress={props.onCopy}
-                style={outlineButtonStyle()}
-                hoverStyle={{ backgroundColor: palette().cardHover }}
-              >
-                <Text style={outlineButtonTextStyle()}>{t("triggerCopy")}</Text>
-              </Button>
-
-              <Button
-                testID="detail-reset-link"
-                accessibilityLabel={t("triggerReset")}
-                disabled={props.webhookBusy}
-                onPress={props.onReset}
-                style={outlineButtonStyle()}
-                hoverStyle={{ backgroundColor: palette().cardHover }}
-                disabledStyle={{ opacity: 0.5 }}
-              >
-                <Text style={outlineButtonTextStyle()}>{t("triggerReset")}</Text>
-              </Button>
-            </View>
-          </If>
         </View>
       </Scroll>
 
@@ -544,7 +567,7 @@ function TaskSettingsSheet(props: {
               accessibilityLabel={t("deleteTask")}
               onPress={props.onAskDelete}
               style={deleteLinkStyle()}
-              hoverStyle={{ backgroundColor: palette().warnSoft }}
+              hoverStyle={{ backgroundColor: "#D977772E" }}
             >
               <Text style={deleteLinkTextStyle()}>{t("deleteTask")}</Text>
             </Button>
@@ -561,15 +584,6 @@ function TaskSettingsSheet(props: {
               <Text style={outlineButtonTextStyle()}>{t("detailEdit")}</Text>
             </Button>
           </If>
-          <Button
-            testID="detail-settings-close-bottom"
-            accessibilityLabel={t("settingsClose")}
-            onPress={props.onClose}
-            style={outlineButtonStyle()}
-            hoverStyle={{ backgroundColor: palette().cardHover }}
-          >
-            <Text style={outlineButtonTextStyle()}>{t("settingsClose")}</Text>
-          </Button>
         </View>
       </View>
     </View>
@@ -672,6 +686,21 @@ function detailTitleStyle(): TextStyle {
   };
 }
 
+/** A paused routine wears one soft amber pill, quieter than an alarm but
+ *  impossible to miss beside its time. */
+function pausedBadgeStyle(): TextStyle {
+  return {
+    flexShrink: 0,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: radii.pill,
+    backgroundColor: palette().warnSoft,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().warnText,
+  };
+}
+
 /** The trigger time rests on the title's line, at the far right. */
 function detailScheduleStyle(): TextStyle {
   return {
@@ -685,7 +714,7 @@ function detailScheduleStyle(): TextStyle {
   };
 }
 
-/** The three actions share one quiet outline: transparent with a hairline. */
+/** The two actions share one quiet outline: transparent with a hairline. */
 function actionGroupStyle(): ViewStyle {
   return {
     flexShrink: 0,
@@ -711,6 +740,17 @@ function barButtonStyle(): ViewStyle {
   };
 }
 
+/** Run keeps the toolbar's solid outline while the routine is live; paused,
+ *  it goes dashed and dimmer, unlike the Settings button beside it, so the
+ *  manual run reads as the only remaining path but still works. */
+function runBarButtonStyle(paused: boolean): ViewStyle {
+  return {
+    ...barButtonStyle(),
+    borderStyle: paused ? "dashed" : "solid",
+    opacity: paused ? 0.68 : 1,
+  };
+}
+
 function barGlyphStyle(): TextStyle {
   return {
     fontSize: typography.caption,
@@ -726,6 +766,13 @@ function barTextStyle(): TextStyle {
     fontWeight: 550,
     color: palette().textPrimary,
     numberOfLines: 1,
+  };
+}
+
+function runBarTextStyle(paused: boolean): TextStyle {
+  return {
+    ...barTextStyle(),
+    color: paused ? palette().textTertiary : palette().textPrimary,
   };
 }
 
@@ -867,38 +914,19 @@ function sheetActionRowStyle(): ViewStyle {
   };
 }
 
-function switchTrackStyle(checked: boolean): ViewStyle {
-  return {
-    width: 38,
-    height: 22,
-    borderRadius: 11,
-    padding: 3,
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: checked ? palette().toggleOn : palette().toggleOff,
-  };
-}
-
-function switchThumbStyle(checked: boolean): ViewStyle {
-  return {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    backgroundColor: "#FFFFFF",
-    transform: checked ? "translateX(16px)" : "translateX(0px)",
-  };
-}
-
 /** A light-outline control: transparent, one hairline, no second surface. */
 function outlineButtonStyle(): ViewStyle {
   return {
     flexShrink: 0,
+    height: 30,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 0,
     borderRadius: radii.control,
     borderWidth: 1,
     borderColor: palette().border,
     backgroundColor: "transparent",
+    alignItems: "center",
+    justifyContent: "center",
   };
 }
 
@@ -911,11 +939,20 @@ function outlineButtonTextStyle(): TextStyle {
   };
 }
 
+/** Delete wears its danger quietly but always: a tinted surface and a hairline
+ *  at the same height as Edit, so the footer reads as two equal controls
+ *  rather than a link beside a button. */
 function deleteLinkStyle(): ViewStyle {
   return {
-    paddingHorizontal: 4,
-    paddingVertical: 4,
+    height: 30,
+    paddingHorizontal: 12,
+    paddingVertical: 0,
+    alignItems: "center",
+    justifyContent: "center",
     borderRadius: radii.control,
+    backgroundColor: "#D977771A",
+    borderWidth: 1,
+    borderColor: "#D9777740",
   };
 }
 
@@ -925,6 +962,44 @@ function deleteLinkTextStyle(): TextStyle {
     lineHeight: lineHeights.caption,
     fontWeight: 550,
     color: "#D97777",
+  };
+}
+
+/** The copy and reset glyphs: one tight pair beside the switch, no outline. */
+function linkIconGroupStyle(): ViewStyle {
+  return {
+    flexShrink: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  };
+}
+
+function linkIconButtonStyle(): ViewStyle {
+  return {
+    width: 26,
+    height: 26,
+    flexShrink: 0,
+    borderRadius: radii.control,
+    backgroundColor: "transparent",
+    alignItems: "center",
+    justifyContent: "center",
+  };
+}
+
+function copyIconTextStyle(): TextStyle {
+  return {
+    fontSize: 13,
+    lineHeight: 16,
+    color: palette().textSecondary,
+  };
+}
+
+function resetIconTextStyle(): TextStyle {
+  return {
+    fontSize: 14,
+    lineHeight: 16,
+    color: palette().textSecondary,
   };
 }
 

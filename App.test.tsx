@@ -2,7 +2,18 @@
 // must not decide what the UI test sees, so the `chrono-native` calls are
 // replaced by a small stand-in that answers like the Rust core.
 import { expect, open, test } from "nsh/test";
-import { HISTORY_CHEVRON_TURN_MS, historyChevronStyle } from "./src/views/historyChevron";
+import { palette } from "./src/state/appStore";
+import {
+  HISTORY_CHEVRON_TURN_MS,
+  historyChevronStrokeStyle,
+  historyChevronStyle,
+} from "./src/views/historyChevron";
+import {
+  SWITCH_TRANSITION_MS,
+  switchThumbStyle,
+  switchTrackStyle,
+} from "./src/views/switchStyle";
+import { PAGE_FADE_MS, pageEnterMotion } from "./src/views/pageMotion";
 
 /** One stored routine, shaped as the Rust core serializes it. */
 function sampleTask(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -179,6 +190,8 @@ function launch(
     draft?: Record<string, unknown>;
     /** The appearance the stored settings start in. */
     theme?: "light" | "dark";
+    /** The global quick-link switch the stored settings start in. */
+    webhookGlobalEnabled?: boolean;
     /** Keeps the plan job running until the test releases it. */
     holdIntent?: { running: () => boolean };
   } = {},
@@ -192,7 +205,7 @@ function launch(
     opencodeModel: "opencode-go/deepseek-v4.1-flash",
     browserBoostEnabled: true,
     hideOnClose: true,
-    webhookGlobalEnabled: true,
+    webhookGlobalEnabled: options.webhookGlobalEnabled ?? true,
     webhookPort: 19820,
   };
 
@@ -561,6 +574,11 @@ test("shows each routine with the schedule in words", async () => {
   expect(app.shows("id:task-card-task-oil")).toBe(true);
   expect(app.shows("id:task-run-task-oil")).toBe(true);
 
+  // A live routine's manual run is a plain transparent control at full
+  // strength, its glyph in the secondary tone.
+  expect(app.viewStyle("id:task-run-task-oil")?.opacity).toBe(1);
+  expect(app.spanStyle("id:task-run-task-oil >> text:▷").color).toBe("#a1a1aaff");
+
   // Both stats are one inline row: a muted label and its value on the same
   // line, the two rows sharing the card's single bottom band.
   const nextStat = app.layout("id:task-next-run-task-oil");
@@ -634,19 +652,55 @@ test("a paused routine dims and says it is paused", async () => {
   expect(texts).toContain("已暂停");
   expect(texts).toContain("已完成");
   expect(texts).not.toContain("暂无计划");
+
+  // The manual run goes dashed and dim, its glyph dropping to the tertiary
+  // tone, so a paused card's only live control reads apart from a live one.
+  const run = app.viewStyle("id:task-run-task-oil");
+  if (run === null) throw new Error("the run control did not lay out");
+  expect(run.opacity).toBeLessThan(1);
+  expect(app.spanStyle("id:task-run-task-oil >> text:▷").color).toBe("#84868eff");
+
+  // Dimmed or not, it still opens the same manual-run confirmation.
+  await app.press("id:task-run-task-oil");
+  await app.waitFor("id:run-confirm");
+  await app.press("id:run-confirm-cancel");
+  await app.waitUntil(() => !app.shows("id:run-confirm"));
 });
 
 test("runs a routine once from the board without opening it", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
 
+  // The run control asks first: the confirmation names the routine and only
+  // the confirmed action starts the run.
   await app.press("id:task-run-task-oil");
+  await app.waitFor("id:run-confirm");
+  expect(app.texts()).toContain("立即运行「深圳与杭州每日油价查询」？");
+
+  await app.press("id:run-confirm-action");
   await app.waitUntil(() => app.texts().includes("已开始执行，稍后就能看到结果"));
+  await app.waitUntil(() => !app.shows("id:run-confirm"));
 
   // The press belongs to the run button: the board stays open.
   expect(app.shows("id:task-list")).toBe(true);
   expect(app.shows("id:task-detail")).toBe(false);
   expect(app.shows("id:task-card-task-oil")).toBe(true);
+});
+
+test("cancelling the run confirmation starts nothing", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()]);
+  await app.wait(100);
+
+  await app.press("id:task-run-task-oil");
+  await app.waitFor("id:run-confirm");
+
+  await app.press("id:run-confirm-cancel");
+  await app.waitUntil(() => !app.shows("id:run-confirm"));
+
+  const texts = app.texts();
+  expect(texts).not.toContain("已开始执行，稍后就能看到结果");
+  expect(app.shows("id:task-list")).toBe(true);
+  expect(app.shows("id:task-detail")).toBe(false);
 });
 
 test("the card switch turns a routine on and off", async () => {
@@ -689,6 +743,50 @@ test("opening a routine shows its detail, and Back returns", async () => {
   expect(app.texts()).toContain("每天 上午 10:00");
 });
 
+test("a page's entrance fades its opacity alone, over 150ms of ease-out", () => {
+  expect(PAGE_FADE_MS).toBe(150);
+  expect(pageEnterMotion.duration).toBe(150);
+  expect(pageEnterMotion.easing).toBe("easeOut");
+  expect(pageEnterMotion.keyframes).toEqual({ opacity: [0, 1] });
+
+  // No movement channel at all: the page never slides or scales in.
+  expect(Object.keys(pageEnterMotion.keyframes as Record<string, unknown>)).toEqual([
+    "opacity",
+  ]);
+});
+
+test("the detail, Settings and the board all fade in without a hitch", async () => {
+  const app = await launch(true, [sampleTask()]);
+  await app.wait(100);
+
+  // The board is still until a page has come and gone.
+  expect(app.viewStyle("id:home-view")?.opacity).toBe(1);
+
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  await app.wait(PAGE_FADE_MS + 40);
+  expect(app.viewStyle("id:task-detail")?.opacity).toBe(1);
+  expect(app.texts()).toContain("深圳与杭州每日油价查询");
+
+  await app.press("id:detail-back");
+  await app.waitFor("id:task-list");
+  await app.wait(PAGE_FADE_MS + 40);
+  expect(app.shows("id:task-detail")).toBe(false);
+  expect(app.viewStyle("id:home-view")?.opacity).toBe(1);
+
+  // Settings fades in the same way, and the board fades back out of it.
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  await app.wait(PAGE_FADE_MS + 40);
+  expect(app.viewStyle("id:settings-view")?.opacity).toBe(1);
+
+  await app.press("id:settings-back");
+  await app.waitUntil(() => !app.shows("id:settings-view"));
+  await app.wait(PAGE_FADE_MS + 40);
+  expect(app.viewStyle("id:home-view")?.opacity).toBe(1);
+  expect(app.shows("id:task-list")).toBe(true);
+});
+
 test("keeps the title on the first line and the history in the fixed toolbar", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
@@ -718,15 +816,20 @@ test("keeps the title on the first line and the history in the fixed toolbar", a
   expect(Math.abs(schedule.y - title.y)).toBeLessThanOrEqual(4);
   expect(schedule.y).toBeLessThan(history.y);
 
-  // Row two is the fixed toolbar: the history and the three actions share
-  // one 28-point line, below the title.
+  // Row two is the fixed toolbar: the history and the two quiet actions share
+  // one 28-point line, below the title. Pause/resume lives in the sheet now.
   expect(history.y).toBeGreaterThan(title.y + title.height);
   expect(Math.abs(history.y - run.y)).toBeLessThanOrEqual(2);
-  expect(app.shows("id:detail-toggle")).toBe(true);
+  expect(app.shows("id:detail-toggle")).toBe(false);
+  expect(app.shows("id:detail-run-now")).toBe(true);
   expect(app.shows("id:detail-more")).toBe(true);
 
   // The history is one line on the canvas, not a framed capsule.
   expect(app.viewStyle("id:history-bar")?.backgroundColor).toBeUndefined();
+
+  // A live routine's run stays solid and loud: full strength, primary label.
+  expect(app.viewStyle("id:detail-run-now")?.opacity).toBe(1);
+  expect(app.spanStyle("id:detail-run-now >> text:运行").color).toBe("#f3f4f6ff");
 });
 
 test("gives the history handle a quiet surface and turns its chevron", async () => {
@@ -757,6 +860,7 @@ test("gives the history handle a quiet surface and turns its chevron", async () 
   // transition come from the factory the handle itself draws the box with.
   const rested = historyChevronStyle(false);
   expect(rested.transform).toEqual([{ rotate: "0deg" }]);
+  expect(rested.transformOrigin).toBe("50% 50%");
   expect(rested.transitionProperty).toBe("transform");
   expect(rested.transitionDuration).toBe(HISTORY_CHEVRON_TURN_MS);
   expect(rested.transitionDuration).toBe(180);
@@ -767,6 +871,7 @@ test("gives the history handle a quiet surface and turns its chevron", async () 
   expect(rested.justifyContent).toBe("center");
   expect(rested.flexShrink).toBe(0);
   expect(historyChevronStyle(true).transform).toEqual([{ rotate: "180deg" }]);
+  expect(historyChevronStyle(true).transformOrigin).toBe("50% 50%");
   expect(historyChevronStyle(true).transitionProperty).toBe("transform");
 
   const arrow = app.layout("id:history-trigger-arrow");
@@ -775,11 +880,28 @@ test("gives the history handle a quiet surface and turns its chevron", async () 
   }
   expect(arrow.width).toBe(16);
   expect(arrow.height).toBe(16);
-  // The glyph keeps its own quiet 15-point tone inside the square.
-  const glyph = app.spanStyle("id:history-trigger-arrow >> text:▾");
-  expect(glyph.fontSize).toBe(15);
-  expect(glyph.lineHeight).toBe(16);
-  expect(glyph.color).toBe("#a1a1aaff");
+
+  // The ink is a six-point V from two hairlines, its middle set on the middle
+  // of the square it turns in, so the turn never lifts it off its spot.
+  const stroke = historyChevronStrokeStyle("#a1a1aaff");
+  expect(stroke.width).toBe(6);
+  expect(stroke.height).toBe(6);
+  expect(stroke.borderRightWidth).toBe(1.5);
+  expect(stroke.borderBottomWidth).toBe(1.5);
+  expect(stroke.borderRightColor).toBe("#a1a1aaff");
+  expect(stroke.borderBottomColor).toBe("#a1a1aaff");
+  expect(stroke.transformOrigin).toBe("50% 50%");
+  expect(stroke.transform).toEqual([
+    { translateY: -2 },
+    { rotate: "45deg" },
+  ]);
+
+  const glyph = app.layout("id:history-trigger-arrow-glyph");
+  if (glyph === null) {
+    throw new Error("the history chevron's ink did not lay out");
+  }
+  expect(glyph.width).toBe(6);
+  expect(glyph.height).toBe(6);
   expect(app.accessibility("id:history-trigger")?.expanded).toBe(false);
 
   // Under the pointer the handle takes the firmer tone, one clear step above
@@ -807,6 +929,33 @@ test("gives the history handle a quiet surface and turns its chevron", async () 
   expect(app.accessibility("id:history-trigger")?.expanded).toBe(false);
   expect(historyChevronStyle(false).transform).toEqual([{ rotate: "0deg" }]);
   expect(app.viewStyle("id:history-trigger")?.backgroundColor).toBe("#1f2024ff");
+});
+
+test("sets every switch to fade its track and slide its thumb", async () => {
+  // The thumb is one white dot: left at rest, slid to the far end when on,
+  // both on the same short eased slide.
+  const thumbOff = switchThumbStyle(false);
+  const thumbOn = switchThumbStyle(true);
+  expect(thumbOff.transform).toEqual([{ translateX: 0 }]);
+  expect(thumbOn.transform).toEqual([{ translateX: 16 }]);
+  expect(thumbOn.backgroundColor).toBe("#FFFFFF");
+  expect(thumbOff.transitionProperty).toBe("transform");
+  expect(thumbOff.transitionDuration).toBe(SWITCH_TRANSITION_MS);
+  expect(thumbOff.transitionDuration).toBe(180);
+  expect(thumbOn.transitionTimingFunction).toBe("ease-out");
+
+  // The track wears the palette's live or dim tone behind the thumb, fading
+  // between them over that same beat.
+  const trackOff = switchTrackStyle(false);
+  const trackOn = switchTrackStyle(true);
+  expect(trackOff.backgroundColor).toBe(palette().toggleOff);
+  expect(trackOn.backgroundColor).toBe(palette().toggleOn);
+  expect(trackOn.backgroundColor).not.toBe(trackOff.backgroundColor);
+  expect(trackOn.transitionProperty).toBe("colors");
+  expect(trackOn.transitionDuration).toBe(SWITCH_TRANSITION_MS);
+  expect(trackOn.transitionTimingFunction).toBe("ease-out");
+  expect(trackOn.width).toBe(38);
+  expect(trackOn.height).toBe(22);
 });
 
 test("keeps the history handle's hover and open tones darker than default in light", async () => {
@@ -1207,6 +1356,9 @@ test("runs a routine now and shows the fresh record", async () => {
   await app.waitUntil(() => app.texts().includes("1/1"));
 
   await app.press("id:detail-run-now");
+  await app.waitFor("id:run-confirm");
+  expect(app.texts()).toContain("立即运行「深圳与杭州每日油价查询」？");
+  await app.press("id:run-confirm-action");
   await app.waitUntil(() => app.texts().includes("已开始执行，稍后就能看到结果"));
   await app.waitUntil(() => app.texts().includes("1/2"));
 
@@ -1216,20 +1368,56 @@ test("runs a routine now and shows the fresh record", async () => {
   expect(app.shows("id:result-card")).toBe(true);
 });
 
-test("pauses and resumes a routine from the detail header", async () => {
+test("pauses and resumes a routine from the settings sheet", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
-  expect(app.texts()).toContain("暂停");
 
-  await app.press("id:detail-toggle");
+  // The header keeps only Run and Settings, and an enabled routine shows no
+  // paused badge.
+  expect(app.shows("id:detail-toggle")).toBe(false);
+  expect(app.shows("id:detail-paused-badge")).toBe(false);
+
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-schedule-switch");
+  expect(app.texts()).toContain("按计划自动执行");
+  expect(app.texts()).toContain("关闭后仅保留手动运行");
+
+  // Turning the switch off pauses the routine: the toast confirms it, the
+  // sheet says so beside the next runs, and the header gains its badge.
+  await app.press("id:detail-schedule-switch");
   await app.waitUntil(() => app.texts().includes("已暂停「深圳与杭州每日油价查询」的自动执行"));
-  expect(app.texts()).toContain("开启");
+  expect(app.texts()).toContain("已暂停");
+  expect(app.shows("id:detail-paused-badge")).toBe(true);
 
-  await app.press("id:detail-toggle");
+  // Turning it back on resumes the routine and the badge goes away.
+  await app.press("id:detail-schedule-switch");
   await app.waitUntil(() => app.texts().includes("已开启「深圳与杭州每日油价查询」的自动执行"));
-  expect(app.texts()).toContain("暂停");
+  expect(app.shows("id:detail-paused-badge")).toBe(false);
+});
+
+test("a paused routine sets its run and badge apart in the header", async () => {
+  const app = await launch(true, [sampleTask({ enabled: false })], [sampleRun()]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+
+  // The paused pill wears the soft amber, not the quiet segment grey.
+  expect(app.viewStyle("id:detail-paused-badge")?.backgroundColor).toBe("#d9a55c24");
+
+  // Run dims and drops to the tertiary label so the solid Settings button
+  // beside it stays the loud one, yet it is still the way to run.
+  const run = app.viewStyle("id:detail-run-now");
+  if (run === null) throw new Error("the detail run control did not lay out");
+  expect(run.opacity).toBeLessThan(1);
+  expect(app.spanStyle("id:detail-run-now >> text:运行").color).toBe("#84868eff");
+
+  await app.press("id:detail-run-now");
+  await app.waitFor("id:run-confirm");
+  expect(app.texts()).toContain("立即运行「深圳与杭州每日油价查询」？");
+  await app.press("id:run-confirm-cancel");
+  await app.waitUntil(() => !app.shows("id:run-confirm"));
 });
 
 test("the detail settings sheet restates the routine and its next runs", async () => {
@@ -1264,7 +1452,7 @@ test("the detail settings sheet restates the routine and its next runs", async (
   if (sheet === null) throw new Error("the settings sheet did not lay out");
   expect(sheet.width).toBeLessThanOrEqual(340);
   expect(sheet.height).toBeLessThanOrEqual(460);
-  expect(app.shows("id:detail-settings-close-bottom")).toBe(true);
+  expect(app.shows("id:detail-settings-close-bottom")).toBe(false);
   expect(app.shows("id:detail-delete")).toBe(true);
   expect(app.shows("id:detail-edit")).toBe(true);
 
@@ -1324,7 +1512,7 @@ test("the settings sheet never grows past the window with long words", async () 
   expect(sheet.width).toBeLessThanOrEqual(340);
   expect(sheet.height).toBeLessThanOrEqual(460);
   expect(app.shows("id:detail-settings-close")).toBe(true);
-  expect(app.shows("id:detail-settings-close-bottom")).toBe(true);
+  expect(app.shows("id:detail-settings-close-bottom")).toBe(false);
   expect(app.shows("id:detail-delete")).toBe(true);
 
   // Even with a wall of words, the sheet opens at its top and the first
@@ -1370,17 +1558,123 @@ test("turns the external quick link on and resets it", async () => {
   expect(sheetTexts).toContain("访问本地链接立即运行");
   expect(sheetTexts).not.toContain("外部快捷触发");
   expect(sheetTexts).not.toContain("通过快捷链接远程触发");
+  // A link that is off keeps the row quiet: no copy or reset affordance.
+  expect(app.shows("id:detail-copy-link")).toBe(false);
+  expect(app.shows("id:detail-reset-link")).toBe(false);
 
   await app.press("id:detail-webhook-switch");
   await app.waitUntil(() => app.texts().includes("已开启「深圳与杭州每日油价查询」的快捷链接"));
 
+  // Copy and reset are light glyphs beside the switch, not a second row of
+  // buttons: they are read by their accessible names, never by visible text.
   const enabledTexts = app.texts();
-  expect(enabledTexts).toContain("复制链接");
-  expect(enabledTexts).toContain("重置链接");
+  expect(enabledTexts).not.toContain("复制链接");
+  expect(enabledTexts).not.toContain("重置链接");
   expect(enabledTexts).not.toContain("链接泄露时可更换，旧链接立即失效。");
+  expect(app.shows("id:detail-copy-link")).toBe(true);
+  expect(app.shows("id:detail-reset-link")).toBe(true);
+  expect(app.accessibility("id:detail-copy-link")?.label).toBe("复制链接");
+  expect(app.accessibility("id:detail-reset-link")?.label).toBe("重置链接");
 
   await app.press("id:detail-reset-link");
   await app.waitUntil(() => app.texts().includes("已生成新的快捷链接，旧链接不再有效"));
+});
+
+test("the delete action always wears its quiet danger surface", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-delete");
+
+  // Delete is a button, not a bare link: a tinted surface and a hairline that
+  // stay on by default, and the same height as the Edit beside it.
+  expect(app.viewStyle("id:detail-delete")?.backgroundColor).toBe("#d977771a");
+  const deleteButton = app.layout("id:detail-delete");
+  const editButton = app.layout("id:detail-edit");
+  if (deleteButton === null || editButton === null) {
+    throw new Error("the sheet's actions did not lay out");
+  }
+  expect(deleteButton.height).toBe(30);
+  expect(deleteButton.height).toBe(editButton.height);
+  expect(deleteButton.y).toBe(editButton.y);
+
+  // The footer keeps only Delete and Edit; the bottom Close is gone because
+  // the header already carries the ✕.
+  expect(app.shows("id:detail-settings-close")).toBe(true);
+  expect(app.shows("id:detail-settings-close-bottom")).toBe(false);
+});
+
+test("the global quick-link switch turns the sheet's link off", async () => {
+  const app = await launch(
+    true,
+    [sampleTask({ webhookEnabled: true })],
+    [sampleRun()],
+    { webhookGlobalEnabled: false },
+  );
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-webhook-switch");
+
+  // Even a routine whose own link was on reads as off and inert, and the hint
+  // names the global switch rather than the local one.
+  const switchNode = app.accessibility("id:detail-webhook-switch");
+  expect(switchNode?.disabled).toBe(true);
+  expect(switchNode?.checked).toBe("false");
+  expect(app.texts()).toContain("全局设置中已关闭外部触发");
+  expect(app.texts()).not.toContain("访问本地链接立即运行");
+  expect(app.shows("id:detail-copy-link")).toBe(false);
+  expect(app.shows("id:detail-reset-link")).toBe(false);
+});
+
+test("the edit dialog keeps three equally sized actions on one footer row", async () => {
+  const plan = holdPlan();
+  const app = await launch(true, [sampleTask()], [sampleRun()], { holdIntent: plan });
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-edit");
+  await app.press("id:detail-edit");
+  await app.waitFor("id:edit-task-dialog");
+
+  // The three actions sit on one bottom row at one height, as on New.
+  const cancel = app.layout("id:edit-cancel");
+  const refresh = app.layout("id:edit-refresh-button");
+  const save = app.layout("id:edit-save");
+  const footer = app.layout("id:edit-footer");
+  if (cancel === null || refresh === null || save === null || footer === null) {
+    throw new Error("the edit dialog's actions did not lay out");
+  }
+  expect(cancel.height).toBe(32);
+  expect(refresh.height).toBe(32);
+  expect(save.height).toBe(32);
+  expect(refresh.y).toBe(cancel.y);
+  expect(save.y).toBe(cancel.y);
+  expect(cancel.y).toBeGreaterThanOrEqual(footer.y);
+  expect(refresh.x).toBeGreaterThan(cancel.x);
+  expect(save.x).toBeGreaterThan(refresh.x);
+
+  // An empty document refuses both the plan request and the save.
+  await app.clear("id:edit-what-input");
+  expect(app.enabled("id:edit-refresh-button")).toBe(false);
+  expect(app.enabled("id:edit-save")).toBe(false);
+
+  // A running refresh keeps Save unavailable until the plan comes back.
+  await app.type("id:edit-what-input", "只整理深圳当天的 95 号汽油价格");
+  await app.press("id:edit-refresh-button");
+  await app.waitUntil(() => !app.enabled("id:edit-save"));
+  expect(app.accessibility("id:edit-save")?.disabled).toBe(true);
+
+  plan.release();
+  await app.wait(100);
+  await app.waitUntil(() => app.enabled("id:edit-save"));
 });
 
 test("edits the name and original document, then refreshes the plan", async () => {
@@ -1581,11 +1875,20 @@ test("the gear opens settings from a task's detail page", async () => {
   await app.waitFor("id:settings-view");
   expect(app.shows("id:task-detail")).toBe(false);
 
-  // The detail page was left behind: closing Settings lands on the board.
+  // The detail page stays selected behind Settings: closing it lands there
+  // again, not on the board it came from.
   await app.press("id:nav-settings-btn");
   await app.waitUntil(() => !app.shows("id:settings-view"));
-  expect(app.shows("id:task-list")).toBe(true);
-  expect(app.shows("id:task-detail")).toBe(false);
+  expect(app.shows("id:task-detail")).toBe(true);
+  expect(app.shows("id:task-list")).toBe(false);
+
+  // The header's back control returns to the same detail page.
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  await app.press("id:settings-back");
+  await app.waitUntil(() => !app.shows("id:settings-view"));
+  expect(app.shows("id:task-detail")).toBe(true);
+  expect(app.shows("id:task-list")).toBe(false);
 });
 
 test("the OpenCode status opens settings from a task's detail page", async () => {
@@ -1604,7 +1907,7 @@ test("names the app version in the app menu's About item", async () => {
   await app.wait(100);
 
   // The About item carries the version, and Check for Updates stays below it.
-  expect(aboutMenuItem().label).toBe("关于如期 (v0.0.3)");
+  expect(aboutMenuItem().label).toBe("关于如期 (v0.0.4)");
   expect(checkUpdatesMenuItem().label).toBe("检查更新…");
 });
 
@@ -1616,7 +1919,7 @@ test("renders the About dialog with its credits and closes it with its button", 
   // directly beneath it, never the other language's name.
   expect(texts).toContain("如期");
   expect(texts).not.toContain("Cadence");
-  expect(texts).toContain("v0.0.3");
+  expect(texts).toContain("v0.0.4");
   expect(texts).toContain("依赖的开源项目");
   expect(texts).toContain("原生桌面应用框架");
   expect(texts).toContain("本地智能理解与执行引擎");
@@ -1624,6 +1927,10 @@ test("renders the About dialog with its credits and closes it with its button", 
   expect(texts).toContain("本地定时规则与时间计算");
   expect(texts).toContain("本地快捷链接触发服务");
   expect(texts).toContain("可选协作的浏览器增强");
+  // The dialog closes from the ✕ at the top-right of its title row; there is
+  // no bottom text button.
+  expect(app.shows("id:about-close")).toBe(true);
+  expect(texts).not.toContain("关闭");
 
   await app.press("id:about-close");
   await app.waitUntil(() => !app.shows("id:about-dialog"));
@@ -1819,3 +2126,4 @@ test("keeps the draft and the running plan across tab switches", async () => {
   expect(app.enabled("id:confirm-create")).toBe(true);
   expect(app.shows("id:nav-create-busy-dot")).toBe(false);
 });
+

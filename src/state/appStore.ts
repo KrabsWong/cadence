@@ -18,7 +18,7 @@ import type {
 } from "../api/chrono";
 import { DEFAULT_SETTINGS } from "../api/chrono";
 import { paletteFor } from "../theme/tokens";
-import type { Palette, ThemePreference } from "../theme/tokens";
+import type { Palette, ResolvedScheme, ThemePreference } from "../theme/tokens";
 
 /* ------------------------------------------------------------------ */
 /* Signals                                                             */
@@ -75,13 +75,14 @@ export const refreshingModels = signal(false);
 /** Whether the main tabs may show. */
 export const opencodeInstalled = computed(() => env()?.opencodeInstalled === true);
 
-/** The colors for the appearance showing right now. */
-export const palette = computed<Palette>(() => {
+/** The appearance actually showing: the stored choice, or the system's. */
+export const resolvedScheme = computed<ResolvedScheme>(() => {
   const preference = settings()?.theme;
-  const scheme =
-    preference === "light" || preference === "dark" ? preference : colorScheme();
-  return paletteFor(scheme);
+  return preference === "light" || preference === "dark" ? preference : colorScheme();
 });
+
+/** The colors for the appearance showing right now. */
+export const palette = computed<Palette>(() => paletteFor(resolvedScheme()));
 
 /* ------------------------------------------------------------------ */
 /* Appearance and language                                             */
@@ -391,6 +392,52 @@ export async function confirmDeleteTask(): Promise<void> {
     showToast(t("deleteFailed"));
   } finally {
     deletingTask.set(false);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* The centered run confirmation dialog                                */
+/* ------------------------------------------------------------------ */
+
+/** The routine currently awaiting a manual-run confirmation, if any. */
+export const pendingRunTask = signal<TaskItem | null>(null);
+
+/** True while the confirmed manual run request is in flight. */
+export const startingRunTask = signal(false);
+
+/** Opens the centered confirmation dialog for running `task` now. */
+export function askRunTask(task: TaskItem): void {
+  pendingRunTask.set(task);
+}
+
+/** Closes the run confirmation dialog without starting anything. */
+export function cancelRunTask(): void {
+  if (startingRunTask()) return;
+  pendingRunTask.set(null);
+}
+
+/** Starts one manual run of the routine shown in the confirmation dialog. */
+export async function confirmRunTask(): Promise<void> {
+  const target = pendingRunTask();
+  if (target === null || startingRunTask()) return;
+  startingRunTask.set(true);
+  try {
+    const result = await api.runTaskNow(target.id);
+    if (!result.ok) {
+      showToast(t("runNowFailed"));
+      return;
+    }
+    const wasSelected = selectedTaskId() === target.id;
+    pendingRunTask.set(null);
+    showToast(result.alreadyRunning ? t("runNowAlready") : t("runNowStarted"));
+    await refreshTasks();
+    if (wasSelected) {
+      requestDetailRefresh();
+    }
+  } catch {
+    showToast(t("runNowFailed"));
+  } finally {
+    startingRunTask.set(false);
   }
 }
 

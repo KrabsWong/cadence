@@ -46,7 +46,8 @@ import {
 } from "../state/appStore";
 import { lineHeights, radii, typography } from "../theme/tokens";
 import DetailTopBar from "./DetailTopBar";
-import { historyChevronStyle } from "./historyChevron";
+import { historyChevronStrokeStyle, historyChevronStyle } from "./historyChevron";
+import { createPageEnterMotion } from "./pageMotion";
 
 /* ------------------------------------------------------------------ */
 /* Shapes read from the stored result                                  */
@@ -423,6 +424,7 @@ function formatRunTime(ms: number): string {
 /* ------------------------------------------------------------------ */
 
 export default function TaskDetailView() {
+  const enterMotion = createPageEnterMotion();
   const runs = signal<TaskRunSummary[]>([]);
   const total = signal(0);
   const activeIndex = signal(0);
@@ -543,7 +545,7 @@ export default function TaskDetailView() {
   });
 
   return (
-    <View testID="task-detail" style={{ flex: 1 }}>
+    <View testID="task-detail" style={{ flex: 1, ...enterMotion.style }}>
       {/* The fixed top bar: title, history stepper and quick actions. It is
           the page's own first row, never inside the reading Scroll. */}
       <DetailTopBar
@@ -667,7 +669,10 @@ function HistoryBar(props: {
               testID="history-trigger-arrow"
               style={historyChevronStyle(props.open)}
             >
-              <Text style={historyTriggerArrowGlyphStyle()}>▾</Text>
+              <View
+                testID="history-trigger-arrow-glyph"
+                style={historyChevronStrokeStyle(palette().textSecondary)}
+              />
             </View>
           </View>
         }
@@ -1168,16 +1173,6 @@ function historyTriggerStyle(open: boolean): ViewStyle {
     paddingVertical: 0,
     borderRadius: radii.control,
     backgroundColor: open ? palette().secondaryButtonHover : palette().segment,
-  };
-}
-
-/** The chevron glyph: one quiet character, its line as tall as the box that
- *  turns it, so the square stays 16 points. */
-function historyTriggerArrowGlyphStyle(): TextStyle {
-  return {
-    fontSize: 15,
-    lineHeight: 16,
-    color: palette().textSecondary,
   };
 }
 

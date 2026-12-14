@@ -8,7 +8,7 @@
  */
 
 import { Scroll, Text, View, signal } from "nsh";
-import { Button, Input, Popover, Select, Switch } from "nsh/base";
+import { Button, Input, Popover, Select, Switch, Tab, Tabs } from "nsh/base";
 import { t } from "nsh/i18n";
 import { DEFAULT_SETTINGS } from "../api/chrono";
 import type { Settings } from "../api/chrono";
@@ -20,11 +20,14 @@ import {
   palette,
   refreshModels,
   refreshingModels,
+  resolvedScheme,
   settings,
   updateSettings,
 } from "../state/appStore";
 import type { Palette, ThemePreference } from "../theme/tokens";
 import { lineHeights, radii, typography } from "../theme/tokens";
+import { createPageEnterMotion } from "./pageMotion";
+import { switchThumbStyle, switchTrackStyle } from "./switchStyle";
 
 /** `opencode-go/deepseek-v4.1-flash` reads better without the provider. */
 function prettyModel(id: string): string {
@@ -242,8 +245,9 @@ function ModelPicker() {
 }
 
 export default function SettingsView() {
+  const enterMotion = createPageEnterMotion();
   return (
-    <View testID="settings-view" style={{ flex: 1 }}>
+    <View testID="settings-view" style={{ flex: 1, ...enterMotion.style }}>
       {/* The fixed top bar: the pure-icon way back, then the page heading.
           It stays put while only the settings below scroll. */}
       <View
@@ -554,31 +558,37 @@ function triggerStyle() {
   };
 }
 
-/** The recessed track of an in-place mode switch. */
+/** The recessed track of an in-place mode switch: a native sliding pill. */
 function SegmentTrack(props: { accessibilityLabel: string; children?: JSX.Element }) {
   return (
-    <View
-      role="tablist"
+    <Tabs
+      orientation="horizontal"
       accessibilityLabel={props.accessibilityLabel}
       style={{
         flexDirection: "row",
         alignItems: "center",
-        gap: 2,
         padding: 2,
         borderRadius: radii.control,
         backgroundColor: palette().segment,
       }}
+      indicatorStyle={{
+        top: 2,
+        bottom: 2,
+        borderRadius: 5,
+        backgroundColor:
+          resolvedScheme() === "light" ? palette().card : palette().cardSelected,
+        boxShadow: "0 1px 2px #0000001F",
+      }}
     >
       {props.children}
-    </View>
+    </Tabs>
   );
 }
 
-/** One segment: a filled pill on the track, never a navigation underline. */
+/** One segment: a flat label over the track's native pill, never an underline. */
 function Segment(props: { value: ThemePreference; label: string }) {
   return (
-    <Button
-      role="tab"
+    <Tab
       selected={themePreference() === props.value}
       accessibilityLabel={props.label}
       onPress={() => {
@@ -588,14 +598,9 @@ function Segment(props: { value: ThemePreference; label: string }) {
         paddingHorizontal: 10,
         paddingVertical: 4,
         borderRadius: 5,
-        backgroundColor:
-          themePreference() === props.value ? palette().segmentActive : "transparent",
+        backgroundColor: "transparent",
       }}
-      hoverStyle={
-        themePreference() === props.value
-          ? undefined
-          : { backgroundColor: palette().cardHover }
-      }
+      hoverStyle={themePreference() === props.value ? undefined : { opacity: 0.85 }}
     >
       <Text
         style={{
@@ -604,13 +609,13 @@ function Segment(props: { value: ThemePreference; label: string }) {
           fontWeight: themePreference() === props.value ? 600 : 500,
           color:
             themePreference() === props.value
-              ? palette().segmentActiveText
+              ? palette().textPrimary
               : palette().textSecondary,
         }}
       >
         {props.label}
       </Text>
-    </Button>
+    </Tab>
   );
 }
 
@@ -626,22 +631,8 @@ function Toggle(props: {
       disabled={props.disabled ?? false}
       accessibilityLabel={props.label}
       onChange={(event) => props.onChange(event.checked)}
-      trackStyle={{
-        width: 38,
-        height: 22,
-        borderRadius: 11,
-        padding: 3,
-        flexDirection: "row",
-        alignItems: "center",
-        backgroundColor: props.checked ? palette().toggleOn : palette().toggleOff,
-      }}
-      thumbStyle={{
-        width: 16,
-        height: 16,
-        borderRadius: 8,
-        backgroundColor: "#FFFFFF",
-        transform: props.checked ? "translateX(16px)" : "translateX(0px)",
-      }}
+      trackStyle={switchTrackStyle(props.checked)}
+      thumbStyle={switchThumbStyle(props.checked)}
     />
   );
 }

@@ -67,7 +67,7 @@ export default function AboutDialog() {
         }}
       >
         <View style={{ gap: 10 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+          <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
             <Image
               src={appIcon}
               style={{
@@ -99,6 +99,32 @@ export default function AboutDialog() {
                 {appVersionLabel()}
               </Text>
             </View>
+            <Button
+              testID="about-close"
+              accessibilityLabel={t("aboutClose")}
+              onPress={closeAbout}
+              style={{
+                width: 26,
+                height: 26,
+                flexShrink: 0,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: radii.control,
+                backgroundColor: "transparent",
+              }}
+              hoverStyle={{ backgroundColor: palette().cardHover }}
+            >
+              <Text
+                style={{
+                  fontSize: typography.caption,
+                  lineHeight: lineHeights.caption,
+                  fontWeight: 500,
+                  color: palette().textTertiary,
+                }}
+              >
+                ✕
+              </Text>
+            </Button>
           </View>
           <Text
             style={{
@@ -136,42 +162,6 @@ export default function AboutDialog() {
               )}
             </Each>
           </View>
-        </View>
-
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "flex-end",
-          }}
-        >
-          <Button
-            testID="about-close"
-            accessibilityLabel={t("aboutClose")}
-            onPress={closeAbout}
-            style={{
-              height: 30,
-              paddingHorizontal: 14,
-              borderRadius: radii.control,
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: palette().card,
-              borderWidth: 1,
-              borderColor: palette().border,
-            }}
-            hoverStyle={{ backgroundColor: palette().cardHover }}
-          >
-            <Text
-              style={{
-                fontSize: typography.caption,
-                lineHeight: lineHeights.caption,
-                fontWeight: 500,
-                color: palette().textPrimary,
-              }}
-            >
-              {t("aboutClose")}
-            </Text>
-          </Button>
         </View>
       </View>
     </Dialog>

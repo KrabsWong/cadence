@@ -238,25 +238,6 @@ export default function EditTaskDialog() {
           />
         </View>
 
-        <View style={actionRowStyle()}>
-          <Button
-            testID="edit-refresh-button"
-            accessibilityLabel={t("editRefreshPlan")}
-            busy={refreshing()}
-            disabled={refreshing() || saving() || whatInput().trim().length === 0}
-            onPress={() => {
-              void refreshPlan();
-            }}
-            style={outlineButtonStyle()}
-            hoverStyle={{ backgroundColor: palette().cardHover }}
-            disabledStyle={{ opacity: 0.45 }}
-          >
-            <Text style={outlineButtonTextStyle()}>
-              {refreshing() ? busyLabel(t("editRefreshPlan")) : t("editRefreshPlan")}
-            </Text>
-          </Button>
-        </View>
-
         {/* The refreshed plan stays read-only: the document above is the only
             thing the user edits, and it scrolls inside the card when long. */}
         <View testID="edit-expected-preview" style={expectedCardStyle()}>
@@ -287,7 +268,11 @@ export default function EditTaskDialog() {
           </View>
         </If>
 
-        <View style={footerStyle()}>
+        <View style={{ height: 1, backgroundColor: palette().divider }} />
+
+        {/* One action bar, as on the new-routine page: Cancel on the left,
+            the plan request and the save together on the right. */}
+        <View testID="edit-footer" style={footerStyle()}>
           <Button
             testID="edit-cancel"
             accessibilityLabel={t("editCancel")}
@@ -299,22 +284,47 @@ export default function EditTaskDialog() {
           >
             <Text style={cancelButtonTextStyle()}>{t("editCancel")}</Text>
           </Button>
-          <Button
-            testID="edit-save"
-            accessibilityLabel={t("editSave")}
-            busy={saving()}
-            disabled={saving() || title().trim().length === 0}
-            onPress={() => {
-              void save();
-            }}
-            style={saveButtonStyle()}
-            hoverStyle={{ backgroundColor: palette().primaryButtonHover }}
-            disabledStyle={{ opacity: 0.55 }}
-          >
-            <Text style={saveButtonTextStyle()}>
-              {saving() ? t("editSaving") : t("editSave")}
-            </Text>
-          </Button>
+
+          <View style={footerActionsStyle()}>
+            <Button
+              testID="edit-refresh-button"
+              accessibilityLabel={t("editRefreshPlan")}
+              busy={refreshing()}
+              disabled={refreshing() || saving() || whatInput().trim().length === 0}
+              onPress={() => {
+                void refreshPlan();
+              }}
+              style={outlineButtonStyle()}
+              hoverStyle={{ backgroundColor: palette().cardHover }}
+              disabledStyle={{ opacity: 0.45 }}
+            >
+              <Text style={outlineButtonTextStyle()}>
+                {refreshing() ? busyLabel(t("editRefreshPlan")) : t("editRefreshPlan")}
+              </Text>
+            </Button>
+
+            <Button
+              testID="edit-save"
+              accessibilityLabel={t("editSave")}
+              busy={saving()}
+              disabled={
+                saving() ||
+                refreshing() ||
+                title().trim().length === 0 ||
+                whatInput().trim().length === 0
+              }
+              onPress={() => {
+                void save();
+              }}
+              style={saveButtonStyle()}
+              hoverStyle={{ backgroundColor: palette().primaryButtonHover }}
+              disabledStyle={{ opacity: 0.55 }}
+            >
+              <Text style={saveButtonTextStyle()}>
+                {saving() ? t("editSaving") : t("editSave")}
+              </Text>
+            </Button>
+          </View>
         </View>
       </View>
     </Dialog>
@@ -341,7 +351,7 @@ function dialogLayerStyle(): ViewStyle {
 
 function dialogCardStyle(): ViewStyle {
   return {
-    width: 390,
+    width: 416,
     maxWidth: "100%",
     padding: 22,
     gap: 16,
@@ -486,25 +496,35 @@ function noticeTextStyle(): TextStyle {
 
 function footerStyle(): ViewStyle {
   return {
-    marginTop: 2,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "flex-end",
+    justifyContent: "space-between",
+    gap: 12,
+  };
+}
+
+/** The right-hand pair: the plan request, then the commit. */
+function footerActionsStyle(): ViewStyle {
+  return {
+    flexShrink: 0,
+    flexDirection: "row",
+    alignItems: "center",
     gap: 8,
   };
 }
 
 function outlineButtonStyle(): ViewStyle {
   return {
-    flexShrink: 0,
-    height: 30,
+    height: 32,
     paddingHorizontal: 12,
+    paddingVertical: 0,
     borderRadius: radii.control,
     borderWidth: 1,
     borderColor: palette().border,
-    backgroundColor: "transparent",
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
+    backgroundColor: "transparent",
   };
 }
 
@@ -520,14 +540,16 @@ function outlineButtonTextStyle(): TextStyle {
 
 function cancelButtonStyle(): ViewStyle {
   return {
-    height: 30,
+    height: 32,
     paddingHorizontal: 12,
+    paddingVertical: 0,
     borderRadius: radii.control,
-    backgroundColor: palette().card,
     borderWidth: 1,
     borderColor: palette().border,
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
+    backgroundColor: palette().card,
   };
 }
 
@@ -537,17 +559,22 @@ function cancelButtonTextStyle(): TextStyle {
     lineHeight: lineHeights.caption,
     fontWeight: 500,
     color: palette().textPrimary,
+    numberOfLines: 1,
   };
 }
 
 function saveButtonStyle(): ViewStyle {
   return {
-    height: 30,
-    paddingHorizontal: 14,
+    height: 32,
+    paddingHorizontal: 12,
+    paddingVertical: 0,
     borderRadius: radii.control,
-    backgroundColor: palette().primaryButton,
+    borderWidth: 1,
+    borderColor: "transparent",
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
+    backgroundColor: palette().primaryButton,
   };
 }
 
