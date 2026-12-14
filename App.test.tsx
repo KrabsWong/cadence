@@ -192,6 +192,8 @@ function launch(
     theme?: "light" | "dark";
     /** The global quick-link switch the stored settings start in. */
     webhookGlobalEnabled?: boolean;
+    /** What closing the main window does: hide it (true) or quit. */
+    hideOnClose?: boolean;
     /** Keeps the plan job running until the test releases it. */
     holdIntent?: { running: () => boolean };
   } = {},
@@ -204,7 +206,7 @@ function launch(
     theme: options.theme ?? "dark",
     opencodeModel: "opencode-go/deepseek-v4.1-flash",
     browserBoostEnabled: true,
-    hideOnClose: true,
+    hideOnClose: options.hideOnClose ?? true,
     webhookGlobalEnabled: options.webhookGlobalEnabled ?? true,
     webhookPort: 19820,
   };
@@ -1907,7 +1909,7 @@ test("names the app version in the app menu's About item", async () => {
   await app.wait(100);
 
   // The About item carries the version, and Check for Updates stays below it.
-  expect(aboutMenuItem().label).toBe("关于如期 (v0.0.4)");
+  expect(aboutMenuItem().label).toBe("关于如期 (v0.0.5)");
   expect(checkUpdatesMenuItem().label).toBe("检查更新…");
 });
 
@@ -1919,7 +1921,7 @@ test("renders the About dialog with its credits and closes it with its button", 
   // directly beneath it, never the other language's name.
   expect(texts).toContain("如期");
   expect(texts).not.toContain("Cadence");
-  expect(texts).toContain("v0.0.4");
+  expect(texts).toContain("v0.0.5");
   expect(texts).toContain("依赖的开源项目");
   expect(texts).toContain("原生桌面应用框架");
   expect(texts).toContain("本地智能理解与执行引擎");
@@ -2127,3 +2129,35 @@ test("keeps the draft and the running plan across tab switches", async () => {
   expect(app.shows("id:nav-create-busy-dot")).toBe(false);
 });
 
+
+test("closing the window keeps the app in the Dock, and a reopen brings it back", async () => {
+  const app = await launch();
+  await app.wait(100);
+
+  // The traffic lights close the window, but the process stays alive so the
+  // scheduler keeps running routines in the background.
+  await app.window("main").pressClose();
+  await app.waitUntil(() => app.window("main").state() === null);
+  expect(app.quit()).toBe(false);
+  expect(app.windowIds()).not.toContain("main");
+
+  // Clicking the Dock icon asks the app to show itself again: the main window
+  // opens afresh with the board back in place.
+  await app.reopen();
+  await app.waitFor("id:app-root");
+  expect(app.window("main").state()).not.toBeNull();
+  expect(app.windowIds()).toContain("main");
+  expect(app.texts()).toContain("如期");
+  expect(app.quit()).toBe(false);
+});
+
+test("turning hideOnClose off makes closing the window quit the app", async () => {
+  const app = await launch(true, [], [], { hideOnClose: false });
+  await app.wait(100);
+
+  await app.window("main").pressClose();
+  await app.waitUntil(() => app.quit());
+
+  expect(app.quit()).toBe(true);
+  expect(app.window("main").state()).toBeNull();
+});

@@ -12,7 +12,8 @@
 import { Image, Scroll, Text, View, effect, mount, signal } from "nsh";
 import type { ScrollRef } from "nsh";
 import { Button, Dialog, Tab, Tabs, TitleBar } from "nsh/base";
-import { Window } from "nsh/desktop";
+import { Application, Window } from "nsh/desktop";
+import type { WindowRef } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import appIcon from "./assets/icon.png";
 import {
@@ -32,6 +33,7 @@ import {
   pendingRunTask,
   selectedTaskId,
   setActiveTab,
+  settings,
   startingRunTask,
   startEventPolling,
   toast,
@@ -770,15 +772,64 @@ function ToastLayer() {
   );
 }
 
-mount(() => (
-  <Window
-    id="main"
-    title={t("appName")}
-    titleBar={{ style: "hidden", height: 38 }}
-    defaultSize={{ width: 528, height: 740 }}
-    minSize={{ width: 528, height: 620 }}
-    defaultPosition="center"
-  >
-    <App />
-  </Window>
-));
+/**
+ * The app root: owns the main window's life cycle.
+ *
+ * On macOS, closing the window's traffic lights keeps the process in the
+ * Dock when `hideOnClose` is on, so the scheduler keeps running routines in
+ * the background; clicking the Dock icon then brings the window back. With
+ * `hideOnClose` off, closing the window quits the app instead.
+ */
+function Root() {
+  const mainOpen = signal(true);
+  let mainWindow: WindowRef | null = null;
+
+  // Follow the stored setting: `explicit` keeps the app alive with no window
+  // open, `lastWindowClosed` quits on the close itself. Before the settings
+  // load, the friendlier behavior of staying in the background holds.
+  effect(() => {
+    const keepInBackground = settings()?.hideOnClose ?? true;
+    Application.setQuitMode(keepInBackground ? "explicit" : "lastWindowClosed");
+  });
+
+  // A Dock click (or a Finder reopen) asks the app to show itself: reopen the
+  // main window if it was closed, otherwise restore it if minimized and raise
+  // it to the front.
+  effect(() => {
+    return Application.on("reopen", () => {
+      if (!mainOpen()) {
+        mainOpen.set(true);
+      }
+      const win = mainWindow ?? Window.get("main");
+      if (win === null) return;
+      if (win.state()?.minimized === true) {
+        win.restore();
+      }
+      win.show();
+      win.focus();
+    });
+  });
+
+  return (
+    <Window
+      id="main"
+      open={mainOpen()}
+      onOpenChange={(event) => {
+        mainOpen.set(event.open);
+        if (!event.open) mainWindow = null;
+      }}
+      ref={(node) => {
+        mainWindow = node;
+      }}
+      title={t("appName")}
+      titleBar={{ style: "hidden", height: 38 }}
+      defaultSize={{ width: 528, height: 740 }}
+      minSize={{ width: 528, height: 620 }}
+      defaultPosition="center"
+    >
+      <App />
+    </Window>
+  );
+}
+
+mount(() => <Root />);

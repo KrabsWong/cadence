@@ -66,11 +66,14 @@ jobs:
           ls -la dist
 
       - name: Generate signed update manifest (latest.json)
-        if: ${{ env.HAS_UPDATE_KEY == 'true' }}
         env:
-          HAS_UPDATE_KEY: ${{ secrets.NSH_UPDATE_SECRET_KEY != '' }}
           NSH_UPDATE_SECRET_KEY: ${{ secrets.NSH_UPDATE_SECRET_KEY }}
         run: |
+          if [ -z "$NSH_UPDATE_SECRET_KEY" ]; then
+            echo "::warning::NSH_UPDATE_SECRET_KEY is not set; skipping latest.json generation."
+            exit 0
+          fi
+
           KEY_FILE="$(mktemp)"
           trap 'rm -f "$KEY_FILE"' EXIT
           printf '%s\n' "$NSH_UPDATE_SECRET_KEY" > "$KEY_FILE"
