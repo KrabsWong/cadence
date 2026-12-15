@@ -53,6 +53,23 @@ jobs:
           nsh check
           nsh test App.test.tsx
 
+      - name: Sync nsh.json version and build
+        shell: bash
+        run: |
+          python3 -c '
+          import json, os
+          with open("nsh.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          data["version"] = os.environ["RELEASE_VERSION"]
+          data["build"] = int(os.environ["RELEASE_BUILD"])
+          with open("nsh.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          '
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_BUILD: ${{ steps.meta.outputs.build }}
+
       - name: Package macOS app (Apple Silicon)
         run: |
           mkdir -p dist
