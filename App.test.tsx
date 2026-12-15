@@ -2,6 +2,7 @@
 // must not decide what the UI test sees, so the `chrono-native` calls are
 // replaced by a small stand-in that answers like the Rust core.
 import { expect, open, test } from "nsh/test";
+import { appVersionLabel } from "./src/appMeta";
 import { palette } from "./src/state/appStore";
 import {
   HISTORY_CHEVRON_TURN_MS,
@@ -2043,7 +2044,7 @@ test("names the app version in the app menu's About item", async () => {
   await app.wait(100);
 
   // The About item carries the version, and Check for Updates stays below it.
-  expect(aboutMenuItem().label).toBe("关于如期 (v0.0.5)");
+  expect(aboutMenuItem().label).toBe(`关于如期 (${appVersionLabel()})`);
   expect(checkUpdatesMenuItem().label).toBe("检查更新…");
 });
 
@@ -2055,7 +2056,7 @@ test("renders the About dialog with its credits and closes it with its button", 
   // directly beneath it, never the other language's name.
   expect(texts).toContain("如期");
   expect(texts).not.toContain("Cadence");
-  expect(texts).toContain("v0.0.5");
+  expect(texts).toContain(appVersionLabel());
   expect(texts).toContain("依赖的开源项目");
   expect(texts).toContain("原生桌面应用框架");
   expect(texts).toContain("本地智能理解与执行引擎");
