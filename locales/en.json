@@ -61,7 +61,7 @@
   "resultFailed": "Didn't finish",
   "resultInterrupted": "Interrupted",
   "resultRunning": "Running",
-  "resultDuration": "Took %{duration}",
+  "resultDuration": "Duration: %{elapsed}",
   "resultEmptyTitle": "No runs yet",
   "resultEmptyDesc": "It will run on its own at the scheduled time, or press Run Now above to see it right away.",
   "resultRunningTitle": "Working on it now",

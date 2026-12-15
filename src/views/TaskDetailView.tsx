@@ -982,6 +982,13 @@ function ResultBody(props: { run: TaskRunDetail }) {
       <If when={isPlain()}>
         <MarkdownResultView payload={props.run.resultPayload} />
       </If>
+      <If when={props.run.durationMs !== null && props.run.durationMs >= 0}>
+        <Text testID="result-duration" style={resultDurationStyle()}>
+          {t("resultDuration", {
+            elapsed: formatElapsed(props.run.durationMs ?? 0),
+          })}
+        </Text>
+      </If>
     </View>
   );
 }
@@ -1383,6 +1390,16 @@ function quietTextStyle(): TextStyle {
   return {
     fontSize: typography.caption,
     lineHeight: lineHeights.caption,
+    color: palette().textTertiary,
+  };
+}
+
+/** The quiet execution duration at the foot of a finished result. */
+function resultDurationStyle(): TextStyle {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontVariant: ["tabular-nums"],
     color: palette().textTertiary,
   };
 }

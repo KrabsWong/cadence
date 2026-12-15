@@ -61,7 +61,7 @@
   "resultFailed": "未能完成",
   "resultInterrupted": "中途中断",
   "resultRunning": "正在执行",
-  "resultDuration": "耗时 %{duration}",
+  "resultDuration": "执行耗时：%{elapsed}",
   "resultEmptyTitle": "还没有执行记录",
   "resultEmptyDesc": "到了安排的时间会自动执行一次；也可以点右上角「立即运行」马上看看效果。",
   "resultRunningTitle": "正在为你完成这件事",

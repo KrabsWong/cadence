@@ -255,7 +255,15 @@ pub fn parse_prompt(user_input: &str, locale: &str) -> String {
              3. expectedResult must stand on its own: an executor that sees only this plan can reproduce exactly the \
              result the user asked for, with no missing scope, column, section or disclaimer.\n\
              4. Follow the user's explicit output language requirement (e.g. if the user asks for Chinese output, \
-             write title, summaryHuman, and expectedResult consistently in Chinese).\n\
+             write title, summaryHuman, and expectedResult consistently in Chinese). When the user's input \
+             contains conflicting output language or format instructions — for example, an earlier sentence \
+             mentions Chinese-language output or a Chinese title like 《美股收盘日报》, and a later/trailing \
+             sentence says \"Report in English\" or \"用英文输出\" — the later, overriding explicit requirement \
+             MUST take precedence over earlier conflicting language/title constraints. Update title, taskPrompt, \
+             summaryHuman, and expectedResult consistently in the overriding language, including the deliverable \
+             title format, section headings, column names, labels, and disclaimers. This override-precedence \
+             rule takes priority over rule 1 (\"Only add, never drop\"): never let it preserve an obsolete \
+             conflicting language constraint or title.\n\
              \n\
              Answer exactly in this shape:\n\
              {RESULT_START}\n\
@@ -298,7 +306,7 @@ pub fn parse_prompt(user_input: &str, locale: &str) -> String {
              summaryHuman 是用户原始需求的忠实复述，expectedResult 是随后真正交给执行 Agent 的执行规范。\
              这两段里绝不能出现 JSON、字段名、prompt、接口、cron、markdown 语法等研发黑话。\n\
              3. expectedResult 必须自足：执行 Agent 只看这一份方案，也能完整复现用户要的结果，不缺少任何范围、列名、章节或免责声明。\n\
-             4. 严格保持语言一致：若用户明确指定输出语言（例如要求中文输出），则 title、summaryHuman 与 expectedResult 统一使用该语言，避免标题与正文语种割裂。\n\
+             4. 严格保持语言一致：若用户明确指定输出语言（例如要求中文输出），则 title、summaryHuman 与 expectedResult 统一使用该语言，避免标题与正文语种割裂。若用户输入包含相互冲突的输出语言或格式要求——例如前面句子要求中文输出或使用《美股收盘日报》这类中文标题，而后面/末尾的句子要求 \"Report in English\" 或「用英文输出」——以后出现且明确覆盖的显式要求为准，必须优先于前面冲突的语言或标题约束。请把 title、taskPrompt、summaryHuman 与 expectedResult 统一改写成覆盖后的语言，包括交付标题格式、小节标题、列名、标签和免责声明都要一致。该覆盖优先规则高于第 1 条「只增不减」：绝不能让「只增不减」保留已经过时冲突的语言约束或标题。\n\
              \n\
              请严格按下面的格式输出：\n\
              {RESULT_START}\n\
@@ -331,6 +339,7 @@ pub fn refine_prompt(previous: &IntentDraft, feedback: &str, locale: &str) -> St
              - Only add, never drop — polish for precision, NEVER summarize away detail: preserve every stock ticker, ETF, index, numeric \
              window, indicator, data source, numbered section, judgment label, risk tier, disclaimer and command path \
              the draft already carries instead of replacing them with vague generalizations.\n\
+             - Language/format override precedence: when the user's input or feedback contains conflicting output language or format instructions — e.g. an earlier sentence mentions Chinese-language output or a Chinese title like 《美股收盘日报》 and a later/trailing sentence says \"Report in English\" or \"用英文输出\" — the later/overriding explicit requirement MUST take precedence over earlier conflicting language/title constraints. Update title, taskPrompt, summaryHuman, and expectedResult consistently in the overriding language, including the deliverable title format, section headings, column names, labels, and disclaimers. Do not let the \"Only add, never drop\" rule preserve an obsolete conflicting language constraint or title.\n\
              - summaryHuman stays the faithful restatement of the user's original request, the “what it does” \
              document they check and may edit later: keep their scope, objects and constraints, matching the draft's \
              full granularity with clear paragraphs or numbered items rather than squeezing into a few vague lines. \
@@ -368,6 +377,7 @@ pub fn refine_prompt(previous: &IntentDraft, feedback: &str, locale: &str) -> St
              - 只按补充意见调整相关字段（时间、范围、要查询的内容、呈现方式等）。\n\
              - 补充意见丰富了执行内容时，同步更新 taskPrompt、summaryHuman 与 expectedResult。\n\
              - 只增不减，润色是为了更精准，绝不做缩写：草稿里已有的具体股票代码/ETF/指数、时间窗口、指标名、数据源、章节结构、判断标签、风险分级、免责声明和命令路径必须逐项精准保留，严禁用「等核心标的/等指标」模糊概括。\n\
+             - 语言/格式覆盖优先：当用户输入或补充意见包含相互冲突的输出语言或格式要求时——例如前面句子要求中文输出或使用《美股收盘日报》这类中文标题，而后面/末尾的句子要求 \"Report in English\" 或「用英文输出」——以后出现且明确覆盖的显式要求为准，必须优先于前面冲突的语言或标题约束。请把 title、taskPrompt、summaryHuman 与 expectedResult 统一改写成覆盖后的语言，包括交付标题格式、小节标题、列名、标签和免责声明都要一致。绝不能让「只增不减」保留已经过时冲突的语言约束或标题。\n\
              - summaryHuman 仍然是用户原始需求的忠实复述，也就是给用户核对、之后可能直接修改的「在做什么」文档：\
              保留用户的范围、对象与限制，篇幅与草稿的信息密度匹配，可用清晰分段/编号完整展开，绝不硬压成几句笼统的话，也绝不用你的概括替换用户的需求。\n\
              - expectedResult 仍然是真正驱动定时执行的高精度方案：写清交付形式、包含哪几个核心部分（有多项时用 ①②③ 编号）、\
@@ -2154,6 +2164,36 @@ mod tests {
         assert!(refined_en.contains(&draft.cron_expr));
         assert!(refined_en.contains("expectedResult"));
         assert!(refined_en.contains("Only add, never drop"));
+    }
+
+    #[test]
+    fn later_explicit_language_override_takes_precedence() {
+        let en = parse_prompt(
+            "Write a Chinese report titled 《美股收盘日报》. Report in English.",
+            "en-US",
+        );
+        assert!(en.contains("later, overriding explicit requirement MUST take precedence"));
+        assert!(en.contains("Report in English"));
+        assert!(en.contains("deliverable title format, section headings, column names, labels, and disclaimers"));
+        assert!(en.contains("never let it preserve an obsolete conflicting language constraint or title"));
+
+        let zh = parse_prompt(
+            "写一份中文报告，标题为《美股收盘日报》。用英文输出。",
+            "zh-CN",
+        );
+        assert!(zh.contains("以后出现且明确覆盖的显式要求为准"));
+        assert!(zh.contains("用英文输出"));
+        assert!(zh.contains("交付标题格式、小节标题、列名、标签和免责声明"));
+        assert!(zh.contains("绝不能让「只增不减」保留已经过时冲突的语言约束或标题"));
+
+        let draft = sample_draft();
+        let refined_en = refine_prompt(&draft, "Report in English", "en");
+        assert!(refined_en.contains("later/overriding explicit requirement MUST take precedence"));
+        assert!(refined_en.contains("Do not let the \"Only add, never drop\" rule preserve an obsolete conflicting language constraint or title"));
+
+        let refined_zh = refine_prompt(&draft, "用英文输出", "zh-CN");
+        assert!(refined_zh.contains("以后出现且明确覆盖的显式要求为准"));
+        assert!(refined_zh.contains("绝不能让「只增不减」保留已经过时冲突的语言约束或标题"));
     }
 
     #[test]
