@@ -6,7 +6,7 @@
   "icon": "assets/icon.png",
   "updater": {
     "github": "KrabsWong/cadence",
-    "publicKey": "tJSq4aJl1PzOoJ5xvw/VYQS2nlvVbtd9qfTMmAaB/T4="
+    "publicKey": "hJgSkrIlB5GjgKaFuzae0MpJXzyaNjMh1t5AZEznUOk="
   },
   "dependencies": {
     "chrono-native": {
