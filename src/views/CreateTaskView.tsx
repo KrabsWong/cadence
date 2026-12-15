@@ -29,14 +29,19 @@ import {
   createExpectedText,
   createGenerating,
   createHasPlan,
+  createManualSchedule,
   createName,
   createNotice,
+  createScheduleMode,
   createScheduleText,
   createWhat,
   generateCreatePlan,
+  setCreateScheduleMode,
+  updateManualSchedule,
 } from "../state/createDraftStore";
 import { lineHeights, radii, typography } from "../theme/tokens";
 import { createPageEnterMotion } from "./pageMotion";
+import SchedulePicker from "./SchedulePicker";
 import TitleTooltip from "./TitleTooltip";
 
 export default function CreateTaskView() {
@@ -81,6 +86,16 @@ export default function CreateTaskView() {
             />
           </Field>
 
+          <Field label={t("createTriggerTime")}>
+            <SchedulePicker
+              mode={createScheduleMode()}
+              manual={createManualSchedule()}
+              scheduleText={createScheduleText()}
+              onModeChange={setCreateScheduleMode}
+              onManualChange={updateManualSchedule}
+            />
+          </Field>
+
           <If when={createHasPlan()}>
             {/* The polished plan is read-only: the user's document above is the
                 only thing they edit, and a refresh replaces this preview. */}
@@ -97,7 +112,7 @@ export default function CreateTaskView() {
       <View style={{ height: 1, flexShrink: 0, backgroundColor: palette().divider }} />
       <View testID="create-footer" style={footerBarStyle()}>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <If when={createHasPlan()}>
+          <If when={createHasPlan() || createScheduleMode() === "manual"}>
             <Text
               testID="intent-schedule"
               style={footerScheduleStyle()}

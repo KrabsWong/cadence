@@ -14,6 +14,12 @@ import { t } from "nsh/i18n";
 import * as api from "../api/chrono";
 import type { TaskDraft } from "../api/chrono";
 import { refreshTasks, setActiveTab, settings, showToast } from "./appStore";
+import {
+  buildScheduleFromManual,
+  createDefaultManualSchedule,
+  parseCronToManual,
+} from "./scheduleBuilder";
+import type { ManualScheduleConfig } from "./scheduleBuilder";
 
 /* ------------------------------------------------------------------ */
 /* Signals                                                             */
@@ -27,6 +33,22 @@ export const createWhat = signal("");
 
 /** The polished plan, replaced only by an explicit refresh. */
 export const createPlan = signal<TaskDraft | null>(null);
+
+/** Whether the trigger time comes from the document (`auto`) or the picker. */
+export type CreateScheduleMode = "auto" | "manual";
+export const createScheduleMode = signal<CreateScheduleMode>("auto");
+
+/** The manual trigger-time configuration, kept across mode switches. */
+export const createManualSchedule = signal<ManualScheduleConfig>(
+  createDefaultManualSchedule(),
+);
+
+/**
+ * Whether the user has changed the manual schedule by hand since the draft
+ * started. Until they do, switching from auto to manual may prefill it from
+ * the plan's Crontab.
+ */
+let manualScheduleEdited = false;
 
 /** A plan request is in flight. */
 export const createGenerating = signal(false);
@@ -102,6 +124,10 @@ export const createHasPlan = computed(
 
 /** The schedule as a person would say it, never the underlying rule. */
 export const createScheduleText = computed(() => {
+  if (createScheduleMode() === "manual") {
+    const built = buildScheduleFromManual(createManualSchedule());
+    return localeTag() === "en" ? built.scheduleHumanEn : built.scheduleHumanZh;
+  }
   const draft = createPlan();
   if (draft === null) return "";
   const english = draft.scheduleHumanEn.trim();
@@ -129,6 +155,28 @@ function composedDocument(): string {
   return name.length > 0 ? `${name}\n${what}` : what;
 }
 
+/**
+ * Switches between assistant-recognized and manually set trigger time. The
+ * first switch to manual after a plan exists prefills from that plan's rule
+ * unless the user has already edited the manual time.
+ */
+export function setCreateScheduleMode(mode: CreateScheduleMode): void {
+  if (createScheduleMode() === mode) return;
+  if (mode === "manual" && !manualScheduleEdited) {
+    const draft = createPlan();
+    if (draft !== null) {
+      createManualSchedule.set(parseCronToManual(draft.cronExpr));
+    }
+  }
+  createScheduleMode.set(mode);
+}
+
+/** Applies a partial manual-schedule edit and marks the time user-owned. */
+export function updateManualSchedule(patch: Partial<ManualScheduleConfig>): void {
+  manualScheduleEdited = true;
+  createManualSchedule.update((current) => ({ ...current, ...patch }));
+}
+
 /** Takes the assistant's plan while keeping the user's own document and name. */
 function acceptPlan(next: TaskDraft): void {
   const typed = createName().trim();
@@ -137,6 +185,14 @@ function acceptPlan(next: TaskDraft): void {
   // The user's document is theirs: the assistant's restatement never
   // replaces what they wrote.
   resolved.summaryHuman = createWhat().trim();
+  // In manual mode the assistant still shapes the expected result and
+  // metadata, but the trigger time stays exactly what the user picked.
+  if (createScheduleMode() === "manual") {
+    const built = buildScheduleFromManual(createManualSchedule());
+    resolved.cronExpr = built.cronExpr;
+    resolved.scheduleHumanZh = built.scheduleHumanZh;
+    resolved.scheduleHumanEn = built.scheduleHumanEn;
+  }
   createPlan.set(resolved);
 }
 
@@ -208,6 +264,12 @@ export async function confirmCreateTask(): Promise<void> {
     expectedResult: expected,
     taskPrompt: expected,
   };
+  if (createScheduleMode() === "manual") {
+    const built = buildScheduleFromManual(createManualSchedule());
+    nextDraft.cronExpr = built.cronExpr;
+    nextDraft.scheduleHumanZh = built.scheduleHumanZh;
+    nextDraft.scheduleHumanEn = built.scheduleHumanEn;
+  }
 
   createCreating.set(true);
   createNotice.set(null);
@@ -238,6 +300,9 @@ export function resetCreateDraft(): void {
   createName.set("");
   createWhat.set("");
   createPlan.set(null);
+  createScheduleMode.set("auto");
+  createManualSchedule.set(createDefaultManualSchedule());
+  manualScheduleEdited = false;
   createGenerating.set(false);
   createCreating.set(false);
   createElapsedSec.set(0);

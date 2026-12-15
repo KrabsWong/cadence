@@ -27,7 +27,15 @@ import {
   settings,
   showToast,
 } from "../state/appStore";
+import {
+  buildScheduleFromManual,
+  createDefaultManualSchedule,
+  parseCronToManual,
+} from "../state/scheduleBuilder";
+import type { ManualScheduleConfig } from "../state/scheduleBuilder";
 import { lineHeights, radii, typography } from "../theme/tokens";
+import SchedulePicker from "./SchedulePicker";
+import type { ScheduleMode } from "./SchedulePicker";
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -73,6 +81,8 @@ export default function EditTaskDialog() {
   const title = signal("");
   /** The user's own document, editable and never overwritten by the assistant. */
   const whatInput = signal("");
+  /** The document the current plan was built from; a refresh moves it forward. */
+  const syncedWhat = signal("");
   /** The polished plan and the trigger time; replaced only by a refresh. */
   const plan = signal<TaskDraft | null>(null);
   const refreshing = signal(false);
@@ -80,6 +90,10 @@ export default function EditTaskDialog() {
   const elapsedSec = signal(0);
   const spinFrame = signal(0);
   const notice = signal<string | null>(null);
+  /** Trigger-time mode: follow the plan, or use the picker's own rule. */
+  const scheduleMode = signal<ScheduleMode>("auto");
+  const manualSchedule = signal<ManualScheduleConfig>(createDefaultManualSchedule());
+  const manualTouched = signal(false);
 
   // Each open starts from the routine being edited, never from the last
   // dialog's leftovers. Reading only the pending task keeps typing local.
@@ -89,9 +103,45 @@ export default function EditTaskDialog() {
     const opening = draftFromTask(target);
     title.set(opening.title);
     whatInput.set(opening.summaryHuman);
+    syncedWhat.set(opening.summaryHuman.trim());
     plan.set(opening);
+    scheduleMode.set("auto");
+    manualTouched.set(false);
+    manualSchedule.set(parseCronToManual(opening.cronExpr));
     notice.set(null);
   });
+
+  /** Whether the document has diverged from the plan that is on screen. */
+  function whatDirty(): boolean {
+    return whatInput().trim() !== syncedWhat();
+  }
+
+  /** The manual rule as a person would say it, in the current language. */
+  function manualScheduleText(): string {
+    const built = buildScheduleFromManual(manualSchedule());
+    return localeTag() === "en" ? built.scheduleHumanEn : built.scheduleHumanZh;
+  }
+
+  /** The trigger time shown in the dialog: the manual rule wins when active. */
+  function currentScheduleText(): string {
+    return scheduleMode() === "manual" ? manualScheduleText() : scheduleText(plan());
+  }
+
+  function changeScheduleMode(mode: ScheduleMode): void {
+    if (scheduleMode() === mode) return;
+    if (mode === "manual" && !manualTouched()) {
+      const current = plan();
+      if (current !== null) {
+        manualSchedule.set(parseCronToManual(current.cronExpr));
+      }
+    }
+    scheduleMode.set(mode);
+  }
+
+  function changeManualSchedule(patch: Partial<ManualScheduleConfig>): void {
+    manualTouched.set(true);
+    manualSchedule.update((current) => ({ ...current, ...patch }));
+  }
 
   function startTimer(): () => void {
     elapsedSec.set(0);
@@ -145,7 +195,16 @@ export default function EditTaskDialog() {
           title: title().trim() || result.draft.title,
           summaryHuman: what,
         };
+        // In manual mode the assistant still shapes the expected result and
+        // metadata, but the trigger time stays exactly what the user picked.
+        if (scheduleMode() === "manual") {
+          const built = buildScheduleFromManual(manualSchedule());
+          next.cronExpr = built.cronExpr;
+          next.scheduleHumanZh = built.scheduleHumanZh;
+          next.scheduleHumanEn = built.scheduleHumanEn;
+        }
         plan.set(next);
+        syncedWhat.set(what);
       } else {
         notice.set(result.errorMessage || t("editFailed"));
       }
@@ -160,7 +219,7 @@ export default function EditTaskDialog() {
   async function save(): Promise<void> {
     const target = pendingEditTask();
     const current = plan();
-    if (target === null || current === null || saving()) return;
+    if (target === null || current === null || saving() || whatDirty()) return;
     const nextTitle = title().trim();
     if (nextTitle.length === 0) return;
     const what = whatInput().trim();
@@ -176,6 +235,12 @@ export default function EditTaskDialog() {
       expectedResult: expected,
       taskPrompt: expected.length > 0 ? expected : what,
     };
+    if (scheduleMode() === "manual") {
+      const built = buildScheduleFromManual(manualSchedule());
+      nextDraft.cronExpr = built.cronExpr;
+      nextDraft.scheduleHumanZh = built.scheduleHumanZh;
+      nextDraft.scheduleHumanEn = built.scheduleHumanEn;
+    }
     saving.set(true);
     notice.set(null);
     try {
@@ -213,62 +278,90 @@ export default function EditTaskDialog() {
       <View style={dialogCardStyle()}>
         <Text style={dialogTitleStyle()}>{t("editTaskTitle")}</Text>
 
-        <View style={{ gap: 6 }}>
-          <Text style={fieldLabelStyle()}>{t("createNameLabel")}</Text>
-          <Input
-            testID="edit-title-input"
-            value={title()}
-            placeholder={t("createNamePlaceholder")}
-            accessibilityLabel={t("createNameLabel")}
-            onChange={(event) => title.set(event.value)}
-            style={singleLineInputStyle()}
-          />
-        </View>
-
-        <View style={{ gap: 6 }}>
-          <Text style={fieldLabelStyle()}>{t("createWhatItDoes")}</Text>
-          <Input
-            testID="edit-what-input"
-            value={whatInput()}
-            placeholder={t("createInputPlaceholder")}
-            accessibilityLabel={t("createWhatItDoes")}
-            multiline
-            onChange={(event) => whatInput.set(event.value)}
-            style={multilineInputStyle()}
-          />
-        </View>
-
-        {/* The refreshed plan stays read-only: the document above is the only
-            thing the user edits, and it scrolls inside the card when long. */}
-        <View testID="edit-expected-preview" style={expectedCardStyle()}>
-          <View style={expectedHeaderStyle()}>
-            <Text style={expectedLabelStyle()}>{t("createExpectedResult")}</Text>
-            <Text testID="edit-preview-schedule" style={expectedScheduleStyle()}>
-              {scheduleText(plan())}
-            </Text>
+        {/* The form scrolls inside the card when the dialog is taller than
+            the window; the title and footer stay fixed. */}
+        <Scroll
+          testID="edit-form-scroll"
+          style={{ flexShrink: 1 }}
+          contentStyle={{ gap: 16 }}
+          bounces={false}
+          scrollbar={false}
+        >
+          <View style={{ gap: 6 }}>
+            <Text style={fieldLabelStyle()}>{t("createNameLabel")}</Text>
+            <Input
+              testID="edit-title-input"
+              value={title()}
+              placeholder={t("createNamePlaceholder")}
+              accessibilityLabel={t("createNameLabel")}
+              onChange={(event) => title.set(event.value)}
+              style={singleLineInputStyle()}
+            />
           </View>
-          <Scroll
-            style={{ maxHeight: 180, flexShrink: 1 }}
-            contentStyle={{ paddingBottom: 2 }}
-            bounces={false}
-            contentOffset={{ y: 0 }}
-            scrollbar={false}
-          >
-            <Text style={expectedBodyStyle()}>
-              {(plan()?.expectedResult ?? "").trim().length > 0
-                ? (plan()?.expectedResult ?? "").trim()
-                : t("editExpectedEmpty")}
-            </Text>
-          </Scroll>
-        </View>
 
-        <If when={notice() !== null}>
-          <View testID="edit-notice" style={noticeStyle()}>
-            <Text style={noticeTextStyle()}>{notice() ?? ""}</Text>
+          <View style={{ gap: 6 }}>
+            <Text style={fieldLabelStyle()}>{t("createWhatItDoes")}</Text>
+            <Input
+              testID="edit-what-input"
+              value={whatInput()}
+              placeholder={t("createInputPlaceholder")}
+              accessibilityLabel={t("createWhatItDoes")}
+              multiline
+              onChange={(event) => whatInput.set(event.value)}
+              style={multilineInputStyle()}
+            />
           </View>
-        </If>
 
-        <View style={{ height: 1, backgroundColor: palette().divider }} />
+          <View style={{ gap: 6 }}>
+            <Text style={fieldLabelStyle()}>{t("createTriggerTime")}</Text>
+            <SchedulePicker
+              mode={scheduleMode()}
+              manual={manualSchedule()}
+              scheduleText={currentScheduleText()}
+              onModeChange={changeScheduleMode}
+              onManualChange={changeManualSchedule}
+              testIdPrefix="edit-"
+            />
+          </View>
+
+          {/* The refreshed plan stays read-only: the document above is the only
+              thing the user edits, and it scrolls inside the card when long. */}
+          <View testID="edit-expected-preview" style={expectedCardStyle()}>
+            <View style={expectedHeaderStyle()}>
+              <Text style={expectedLabelStyle()}>{t("createExpectedResult")}</Text>
+              <Text testID="edit-preview-schedule" style={expectedScheduleStyle()}>
+                {currentScheduleText()}
+              </Text>
+            </View>
+            <Scroll
+              style={{ maxHeight: 180, flexShrink: 1 }}
+              contentStyle={{ paddingBottom: 2 }}
+              bounces={false}
+              contentOffset={{ y: 0 }}
+              scrollbar={false}
+            >
+              <Text style={expectedBodyStyle()}>
+                {(plan()?.expectedResult ?? "").trim().length > 0
+                  ? (plan()?.expectedResult ?? "").trim()
+                  : t("editExpectedEmpty")}
+              </Text>
+            </Scroll>
+          </View>
+
+          <If when={whatDirty()}>
+            <View testID="edit-sync-warning" style={syncWarningStyle()}>
+              <Text style={syncWarningTextStyle()}>{t("editNeedsRefresh")}</Text>
+            </View>
+          </If>
+
+          <If when={notice() !== null}>
+            <View testID="edit-notice" style={noticeStyle()}>
+              <Text style={noticeTextStyle()}>{notice() ?? ""}</Text>
+            </View>
+          </If>
+        </Scroll>
+
+        <View style={{ height: 1, flexShrink: 0, backgroundColor: palette().divider }} />
 
         {/* One action bar, as on the new-routine page: Cancel on the left,
             the plan request and the save together on the right. */}
@@ -294,11 +387,14 @@ export default function EditTaskDialog() {
               onPress={() => {
                 void refreshPlan();
               }}
-              style={outlineButtonStyle()}
-              hoverStyle={{ backgroundColor: palette().cardHover }}
+              style={warnOutlineButtonStyle()}
+              hoverStyle={{
+                backgroundColor: `${palette().warnText}1F`,
+                borderColor: palette().warnText,
+              }}
               disabledStyle={{ opacity: 0.45 }}
             >
-              <Text style={outlineButtonTextStyle()}>
+              <Text style={warnOutlineButtonTextStyle()}>
                 {refreshing() ? busyLabel(t("editRefreshPlan")) : t("editRefreshPlan")}
               </Text>
             </Button>
@@ -311,7 +407,8 @@ export default function EditTaskDialog() {
                 saving() ||
                 refreshing() ||
                 title().trim().length === 0 ||
-                whatInput().trim().length === 0
+                whatInput().trim().length === 0 ||
+                whatDirty()
               }
               onPress={() => {
                 void save();
@@ -353,6 +450,7 @@ function dialogCardStyle(): ViewStyle {
   return {
     width: 416,
     maxWidth: "100%",
+    maxHeight: "90%",
     padding: 22,
     gap: 16,
     borderRadius: radii.card,
@@ -477,6 +575,25 @@ function expectedBodyStyle(): TextStyle {
   };
 }
 
+function syncWarningStyle(): ViewStyle {
+  return {
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 8,
+    backgroundColor: palette().warnSoft,
+    borderWidth: 1,
+    borderColor: `${palette().warnText}55`,
+  };
+}
+
+function syncWarningTextStyle(): TextStyle {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().warnText,
+  };
+}
+
 function noticeStyle(): ViewStyle {
   return {
     paddingHorizontal: 12,
@@ -513,27 +630,28 @@ function footerActionsStyle(): ViewStyle {
   };
 }
 
-function outlineButtonStyle(): ViewStyle {
+/** Refreshing overwrites the expected result, so it reads as a warning action. */
+function warnOutlineButtonStyle(): ViewStyle {
   return {
     height: 32,
     paddingHorizontal: 12,
     paddingVertical: 0,
     borderRadius: radii.control,
     borderWidth: 1,
-    borderColor: palette().border,
+    borderColor: `${palette().warnText}55`,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
-    backgroundColor: "transparent",
+    backgroundColor: palette().warnSoft,
   };
 }
 
-function outlineButtonTextStyle(): TextStyle {
+function warnOutlineButtonTextStyle(): TextStyle {
   return {
     fontSize: typography.caption,
     lineHeight: lineHeights.caption,
     fontWeight: 550,
-    color: palette().textSecondary,
+    color: palette().warnText,
     numberOfLines: 1,
   };
 }

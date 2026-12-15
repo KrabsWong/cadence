@@ -28,6 +28,7 @@ import type { Palette, ThemePreference } from "../theme/tokens";
 import { lineHeights, radii, typography } from "../theme/tokens";
 import { createPageEnterMotion } from "./pageMotion";
 import { switchThumbStyle, switchTrackStyle } from "./switchStyle";
+import TitleTooltip from "./TitleTooltip";
 
 /** `opencode-go/deepseek-v4.1-flash` reads better without the provider. */
 function prettyModel(id: string): string {
@@ -113,6 +114,12 @@ function ModelPicker() {
             backgroundColor: palette().well,
           }}
           hoverStyle={{ backgroundColor: palette().cardHover }}
+          tooltip={
+            <TitleTooltip
+              text={() => currentSettings().opencodeModel || modelLabel()}
+              minUnits={16}
+            />
+          }
         >
           <Text
             style={{
@@ -138,7 +145,7 @@ function ModelPicker() {
         </View>
       }
       popupStyle={{
-        width: 316,
+        width: 360,
         backgroundColor: palette().overlay,
         borderWidth: 1,
         borderColor: palette().border,
@@ -188,6 +195,7 @@ function ModelPicker() {
                 return (
                   <Button
                     accessibilityLabel={id()}
+                    tooltip={<TitleTooltip text={() => id()} minUnits={20} />}
                     onPress={() => pick(id())}
                     style={{
                       flexDirection: "row",

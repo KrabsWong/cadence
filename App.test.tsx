@@ -14,6 +14,10 @@ import {
   switchTrackStyle,
 } from "./src/views/switchStyle";
 import { PAGE_FADE_MS, pageEnterMotion } from "./src/views/pageMotion";
+import {
+  buildScheduleFromManual,
+  parseCronToManual,
+} from "./src/state/scheduleBuilder";
 
 /** One stored routine, shaped as the Rust core serializes it. */
 function sampleTask(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -1733,6 +1737,63 @@ test("edits the name and original document, then refreshes the plan", async () =
   expect(app.texts()).toContain("① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明");
 });
 
+test("editing the document requires a plan refresh before saving", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-edit");
+  await app.press("id:detail-edit");
+  await app.waitFor("id:edit-task-dialog");
+
+  expect(app.enabled("id:edit-save")).toBe(true);
+  expect(app.shows("id:edit-sync-warning")).toBe(false);
+
+  await app.clear("id:edit-what-input");
+  await app.type("id:edit-what-input", "只整理深圳当天的 95 号汽油价格");
+  expect(app.enabled("id:edit-save")).toBe(false);
+  expect(app.shows("id:edit-sync-warning")).toBe(true);
+  expect(app.texts()).toContain(
+    "任务描述已修改，请先点击「刷新预期结果」同步执行方案后再保存",
+  );
+
+  await app.press("id:edit-refresh-button");
+  await app.waitUntil(() =>
+    app.texts().includes("① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明"),
+  );
+  expect(app.shows("id:edit-sync-warning")).toBe(false);
+  expect(app.enabled("id:edit-save")).toBe(true);
+});
+
+test("the edit dialog saves name and trigger-time edits without refreshing the plan", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-edit");
+  await app.press("id:detail-edit");
+  await app.waitFor("id:edit-task-dialog");
+
+  await app.clear("id:edit-title-input");
+  await app.type("id:edit-title-input", "每日油价速览");
+  await app.press("id:edit-schedule-mode-manual");
+  await app.waitFor("id:edit-schedule-manual");
+  await app.press("id:edit-schedule-freq-weekdays");
+  await app.waitUntil(() => app.texts().includes("工作日 10:00"));
+
+  expect(app.shows("id:edit-sync-warning")).toBe(false);
+  expect(app.enabled("id:edit-save")).toBe(true);
+
+  await app.press("id:edit-save");
+  await app.waitUntil(() => !app.shows("id:edit-task-dialog"));
+  expect(app.texts()).toContain("已更新「每日油价速览」");
+  expect(app.texts()).toContain("工作日 10:00");
+});
+
 test("the edit preview scrolls instead of growing the dialog", async () => {
   const longPlan = "① 一张两地油价对比表".repeat(40);
   const app = await launch(true, [sampleTask({ expectedResult: longPlan })], [sampleRun()]);
@@ -1751,6 +1812,79 @@ test("the edit preview scrolls instead of growing the dialog", async () => {
   // past the window.
   expect(preview.height).toBeLessThanOrEqual(300);
   expect(app.shows("id:edit-expected-preview")).toBe(true);
+});
+
+test("the edit dialog lets the trigger time be set by hand", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-edit");
+  await app.press("id:detail-edit");
+  await app.waitFor("id:edit-task-dialog");
+
+  // Auto mode keeps the stored schedule.
+  expect(app.texts()).toContain("每天 上午 10:00");
+
+  // Switching to manual prefills the current task's rule: daily at 10:00.
+  await app.press("id:edit-schedule-mode-manual");
+  await app.waitFor("id:edit-schedule-manual");
+  expect(app.texts()).toContain("每天 上午 10:00");
+  expect(app.texts()).toContain("10");
+  expect(app.texts()).toContain("00");
+
+  // Weekly on Monday and Wednesday at 14:05, previewed as it changes.
+  await app.press("id:edit-schedule-freq-weekly");
+  await app.waitFor("id:edit-schedule-weekday-picker");
+  await app.press("id:edit-schedule-weekday-wed");
+  await app.press("id:edit-schedule-hour-trigger");
+  await app.press("14");
+  await app.press("id:edit-schedule-minute-trigger");
+  await app.press("05");
+  await app.waitUntil(() => app.texts().includes("每周一、三 14:05"));
+
+  await app.press("id:edit-save");
+  await app.waitUntil(() => !app.shows("id:edit-task-dialog"));
+  await app.waitUntil(() => app.texts().includes("每周一、三 14:05"));
+  expect(app.texts()).not.toContain("每天 上午 10:00");
+});
+
+test("refreshing the edit plan keeps a manually set trigger time", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-edit");
+  await app.press("id:detail-edit");
+  await app.waitFor("id:edit-task-dialog");
+
+  await app.press("id:edit-schedule-mode-manual");
+  await app.waitFor("id:edit-schedule-manual");
+  await app.press("id:edit-schedule-freq-weekdays");
+  await app.press("id:edit-schedule-hour-trigger");
+  await app.press("15");
+  await app.press("id:edit-schedule-minute-trigger");
+  await app.press("05");
+  await app.waitUntil(() => app.texts().includes("工作日 15:05"));
+
+  await app.clear("id:edit-what-input");
+  await app.type("id:edit-what-input", "只整理深圳当天的 95 号汽油价格");
+  await app.press("id:edit-refresh-button");
+  await app.waitUntil(() =>
+    app.texts().includes("① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明"),
+  );
+  // The refreshed plan would say 15:00 daily; the manual rule stays.
+  expect(app.texts()).toContain("工作日 15:05");
+  expect(app.texts()).not.toContain("每天 下午 3:00");
+
+  await app.press("id:edit-save");
+  await app.waitUntil(() => !app.shows("id:edit-task-dialog"));
+  await app.waitUntil(() => app.texts().includes("工作日 15:05"));
+  expect(app.texts()).not.toContain("每天 下午 3:00");
 });
 
 test("deletes a routine after a confirmation", async () => {
@@ -2076,6 +2210,172 @@ test("the plan stays read-only and the refresh keeps the original document", asy
     "每天早上十点，把深圳和杭州的汽油价格整理成一张表，再附一句涨跌说明",
   );
   expect(app.shows("id:intent-expected-result")).toBe(true);
+});
+
+test("the manual schedule builder covers every frequency and parses common crons", () => {
+  const base = {
+    frequency: "daily" as const,
+    time: "09:30",
+    weekdays: ["mon" as const],
+    dayOfMonth: 15,
+    date: "2026-12-20",
+  };
+  expect(buildScheduleFromManual(base)).toEqual({
+    cronExpr: "30 9 * * *",
+    scheduleHumanZh: "每天 上午 9:30",
+    scheduleHumanEn: "Daily at 09:30",
+  });
+  expect(buildScheduleFromManual({ ...base, frequency: "weekdays" }).cronExpr).toBe(
+    "30 9 * * mon-fri",
+  );
+  expect(buildScheduleFromManual({ ...base, frequency: "weekdays" }).scheduleHumanZh).toBe(
+    "工作日 09:30",
+  );
+  expect(
+    buildScheduleFromManual({
+      ...base,
+      frequency: "weekly",
+      weekdays: ["mon", "wed"],
+      time: "14:00",
+    }),
+  ).toEqual({
+    cronExpr: "0 14 * * mon,wed",
+    scheduleHumanZh: "每周一、三 14:00",
+    scheduleHumanEn: "Weekly on Mon, Wed at 14:00",
+  });
+  expect(
+    buildScheduleFromManual({ ...base, frequency: "monthly", time: "09:00" }).scheduleHumanZh,
+  ).toBe("每月 15 日 09:00");
+  expect(
+    buildScheduleFromManual({ ...base, frequency: "monthly", time: "09:00" }).cronExpr,
+  ).toBe("0 9 15 * *");
+  expect(
+    buildScheduleFromManual({ ...base, frequency: "date", time: "10:00" }),
+  ).toEqual({
+    cronExpr: "0 10 20 12 *",
+    scheduleHumanZh: "12月20日 10:00",
+    scheduleHumanEn: "Dec 20 at 10:00",
+  });
+
+  expect(parseCronToManual("30 9 * * mon-fri")).toMatchObject({
+    frequency: "weekdays",
+    time: "09:30",
+  });
+  expect(parseCronToManual("0 14 * * mon,wed")).toMatchObject({
+    frequency: "weekly",
+    weekdays: ["mon", "wed"],
+    time: "14:00",
+  });
+  expect(parseCronToManual("0 9 15 * *")).toMatchObject({
+    frequency: "monthly",
+    dayOfMonth: 15,
+    time: "09:00",
+  });
+  expect(parseCronToManual("0 10 20 12 *")).toMatchObject({
+    frequency: "date",
+    time: "10:00",
+  });
+  expect(parseCronToManual("0 10 20 12 *").date.endsWith("-12-20")).toBe(true);
+  expect(parseCronToManual("not a cron")).toMatchObject({
+    frequency: "daily",
+    time: "09:00",
+  });
+});
+
+test("a manually set trigger time is not overwritten by the generated plan", async () => {
+  const app = await launch();
+  await app.wait(100);
+  await app.press("新建");
+
+  await app.type("id:create-input", "每天早上十点，把深圳和杭州的汽油价格整理成一张表");
+
+  // Switching to manual reveals the official picker controls, starting from
+  // the default every-day 09:00 configuration.
+  await app.press("id:schedule-mode-manual");
+  await app.waitFor("id:schedule-manual");
+  expect(app.texts()).toContain("每天 上午 9:00");
+  expect(app.shows("id:schedule-mode-manual")).toBe(true);
+
+  // Weekly on Monday and Wednesday at 14:05.
+  await app.press("id:schedule-freq-weekly");
+  await app.waitFor("id:schedule-weekday-picker");
+  await app.press("id:schedule-weekday-wed");
+  await app.press("id:schedule-hour-trigger");
+  await app.press("14");
+  await app.press("id:schedule-minute-trigger");
+  await app.press("05");
+  await app.waitUntil(() => app.texts().includes("每周一、三 14:05"));
+
+  // Generating still asks the assistant for the plan body, but keeps the
+  // manual trigger time instead of the description's 10:00.
+  await app.press("id:create-submit");
+  await app.waitFor("id:intent-expected-result");
+  expect(app.texts()).toContain("每周一、三 14:05");
+  expect(app.texts()).not.toContain("每天 上午 10:00");
+  expect(app.texts()).toContain("① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间");
+
+  await app.press("id:confirm-create");
+  await app.waitFor("id:task-list");
+  expect(app.texts()).toContain("每周一、三 14:05");
+  expect(app.texts()).not.toContain("每天 上午 10:00");
+});
+
+test("the manual time hour and minute selects update the preview", async () => {
+  const app = await launch();
+  await app.wait(100);
+  await app.press("新建");
+
+  await app.press("id:schedule-mode-manual");
+  await app.waitFor("id:schedule-manual");
+  expect(app.texts()).toContain("每天 上午 9:00");
+
+  // Pick 14:05 from the compact hour and minute dropdowns.
+  await app.press("id:schedule-hour-trigger");
+  await app.press("14");
+  await app.waitUntil(() => app.texts().includes("每天 下午 2:00"));
+
+  await app.press("id:schedule-minute-trigger");
+  await app.press("05");
+  await app.waitUntil(() => app.texts().includes("每天 下午 2:05"));
+
+  expect(app.shows("id:schedule-hour-select")).toBe(true);
+  expect(app.shows("id:schedule-minute-select")).toBe(true);
+  expect(app.shows("id:schedule-time-colon")).toBe(true);
+  expect(app.shows("id:schedule-time-field")).toBe(false);
+});
+
+test("switching to manual after generating a plan prefills and updates the preview", async () => {
+  const app = await launch();
+  await app.wait(100);
+  await app.press("新建");
+
+  await app.type("id:create-input", "每天早上十点，把深圳和杭州的汽油价格整理成一张表");
+  await app.press("id:create-submit");
+  await app.waitFor("id:intent-expected-result");
+  expect(app.texts()).toContain("每天 上午 10:00");
+
+  // Switching after a plan exists prefills the manual time from its Crontab.
+  await app.press("id:schedule-mode-manual");
+  await app.waitFor("id:schedule-manual");
+  await app.waitUntil(() => app.texts().includes("每天 上午 10:00"));
+  expect(app.texts()).toContain("10");
+  expect(app.texts()).toContain("00");
+
+  // Adjusting frequency and time updates both the picker preview and the
+  // fixed footer preview.
+  await app.press("id:schedule-freq-weekdays");
+  await app.press("id:schedule-hour-trigger");
+  await app.press("15");
+  await app.press("id:schedule-minute-trigger");
+  await app.press("05");
+  await app.waitUntil(() => app.texts().includes("工作日 15:05"));
+  expect(app.shows("id:intent-schedule")).toBe(true);
+  expect(app.texts().filter((text) => text === "工作日 15:05").length).toBeGreaterThanOrEqual(2);
+
+  await app.press("id:confirm-create");
+  await app.waitFor("id:task-list");
+  expect(app.texts()).toContain("工作日 15:05");
+  expect(app.texts()).not.toContain("每天 上午 10:00");
 });
 
 test("keeps the draft and the running plan across tab switches", async () => {
