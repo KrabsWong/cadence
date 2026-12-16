@@ -232,14 +232,14 @@ function TaskCard(props: { task: () => TaskItem }) {
 
         <View testID={`task-latest-run-${props.task().id}`} style={statRowFixedStyle()}>
           <Text style={statLabelStyle()}>{t("taskLatestRunLabel")}</Text>
-          <Text style={runStatusTextStyle(runStatusOf(props.task()))}>
-            {runStatusLabel(runStatusOf(props.task()))}
-          </Text>
           <If when={props.task().lastRunAt !== null}>
             <Text style={statTimeStyle()}>
               {formatShortRun(props.task().lastRunAt ?? 0)}
             </Text>
           </If>
+          <Text style={runStatusTextStyle(runStatusOf(props.task()))}>
+            {runStatusLabel(runStatusOf(props.task()))}
+          </Text>
         </View>
       </View>
     </View>

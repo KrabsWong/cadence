@@ -71,6 +71,25 @@ export const DEFAULT_SETTINGS: Settings = {
 /* Tasks                                                               */
 /* ------------------------------------------------------------------ */
 
+/** One sequential stage of a multi-step task. */
+export interface TaskStep {
+  title: string;
+  instruction: string;
+}
+
+/** One recorded step execution of a task run. */
+export interface TaskRunStep {
+  id: string;
+  runId: string;
+  stepIndex: number;
+  title: string;
+  status: string;
+  startedAt: number;
+  finishedAt: number | null;
+  durationMs: number | null;
+  outputText: string | null;
+}
+
 /** A task as the task list shows it. */
 export interface TaskItem {
   id: string;
@@ -107,6 +126,8 @@ export interface TaskItem {
   lastRunAt: number | null;
   /** Upcoming scheduled trigger timestamps (epoch milliseconds). */
   nextRuns?: number[];
+  /** Sequential execution steps; empty for simple single-step tasks. */
+  steps?: TaskStep[];
   createdAt: number;
   updatedAt: number;
 }
@@ -128,6 +149,8 @@ export interface TaskDraft {
   /** The polished, execution-ready plan derived from `summaryHuman`; it
    *  becomes the task's instruction. */
   expectedResult?: string;
+  /** Sequential execution steps; empty for simple single-step tasks. */
+  steps?: TaskStep[];
 }
 
 /** One run as a history row shows it. */
@@ -151,6 +174,8 @@ export interface TaskRunDetail extends TaskRunSummary {
   taskTitle: string;
   /** A JSON document (`table`/`report`) or plain text. */
   resultPayload: string | null;
+  /** The step executions of a multi-step run, in order. */
+  steps?: TaskRunStep[];
 }
 
 /* ------------------------------------------------------------------ */

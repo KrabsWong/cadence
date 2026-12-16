@@ -32,6 +32,7 @@ import {
   createManualSchedule,
   createName,
   createNotice,
+  createPlanSteps,
   createScheduleMode,
   createScheduleText,
   createWhat,
@@ -41,6 +42,7 @@ import {
 } from "../state/createDraftStore";
 import { lineHeights, radii, typography } from "../theme/tokens";
 import { createPageEnterMotion } from "./pageMotion";
+import PlanStepsPreview from "./PlanStepsPreview";
 import SchedulePicker from "./SchedulePicker";
 import TitleTooltip from "./TitleTooltip";
 
@@ -102,6 +104,12 @@ export default function CreateTaskView() {
             <View testID="intent-expected-result" style={expectedCardStyle()}>
               <Text style={expectedLabelStyle()}>{t("createExpectedResult")}</Text>
               <Text style={expectedBodyStyle()}>{createExpectedText()}</Text>
+              <If when={createPlanSteps().length >= 2}>
+                <PlanStepsPreview
+                  testID="create-plan-steps"
+                  steps={createPlanSteps()}
+                />
+              </If>
             </View>
           </If>
         </View>

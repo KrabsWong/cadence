@@ -63,6 +63,12 @@ export const toast = signal<string | null>(null);
  */
 export const detailRefreshTick = signal(0);
 
+/**
+ * Bumped when the open detail page should refresh its current run in place
+ * (live step progress) without jumping away from the selected run.
+ */
+export const detailKeepRefreshTick = signal(0);
+
 /** The first load is running: show the quiet loading canvas, not preflight. */
 export const booting = signal(true);
 
@@ -345,6 +351,11 @@ export function requestDetailRefresh(): void {
   detailRefreshTick.update((value) => value + 1);
 }
 
+/** Asks the detail page to refresh the selected run in place. */
+export function requestDetailKeepRefresh(): void {
+  detailKeepRefreshTick.update((value) => value + 1);
+}
+
 /** Incremented when the main board scroll should jump back to the top. */
 export const mainScrollTopTick = signal(0);
 
@@ -504,8 +515,13 @@ async function pollEventsOnce(): Promise<void> {
   try {
     const events = await api.pollEvents();
     runningTaskIds.set(events.runningTaskIds ?? []);
-    if ((events.changedTaskIds ?? []).length > 0) {
+    const changedTaskIds = events.changedTaskIds ?? [];
+    if (changedTaskIds.length > 0) {
       await refreshTasks();
+      const selected = selectedTaskId();
+      if (selected !== null && changedTaskIds.includes(selected)) {
+        requestDetailKeepRefresh();
+      }
     }
   } catch {
     // The next tick tries again; a quiet window keeps the last good state.

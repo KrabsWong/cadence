@@ -122,6 +122,9 @@ export const createHasPlan = computed(
   () => createPlan() !== null && createExpectedText().length > 0,
 );
 
+/** The automatically split stages of the current plan, if any. */
+export const createPlanSteps = computed(() => createPlan()?.steps ?? []);
+
 /** The schedule as a person would say it, never the underlying rule. */
 export const createScheduleText = computed(() => {
   if (createScheduleMode() === "manual") {
@@ -185,6 +188,7 @@ function acceptPlan(next: TaskDraft): void {
   // The user's document is theirs: the assistant's restatement never
   // replaces what they wrote.
   resolved.summaryHuman = createWhat().trim();
+  resolved.steps = next.steps ?? [];
   // In manual mode the assistant still shapes the expected result and
   // metadata, but the trigger time stays exactly what the user picked.
   if (createScheduleMode() === "manual") {
@@ -263,6 +267,7 @@ export async function confirmCreateTask(): Promise<void> {
     summaryHuman: what,
     expectedResult: expected,
     taskPrompt: expected,
+    steps: current.steps ?? [],
   };
   if (createScheduleMode() === "manual") {
     const built = buildScheduleFromManual(createManualSchedule());

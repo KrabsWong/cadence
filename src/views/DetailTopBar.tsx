@@ -24,7 +24,7 @@ import type { JSX, TextStyle, ViewStyle } from "nsh";
 import { Button, Popover, Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import * as api from "../api/chrono";
-import type { TaskItem } from "../api/chrono";
+import type { TaskItem, TaskStep } from "../api/chrono";
 import {
   askDeleteTask,
   askEditTask,
@@ -41,6 +41,7 @@ import {
   tasks,
 } from "../state/appStore";
 import { lineHeights, radii, typography } from "../theme/tokens";
+import PlanStepsPreview from "./PlanStepsPreview";
 import { switchThumbStyle, switchTrackStyle } from "./switchStyle";
 import TitleTooltip from "./TitleTooltip";
 
@@ -309,6 +310,7 @@ export default function DetailTopBar(props: { history?: JSX.Element }) {
               schedule={currentSchedule()}
               description={currentDescription()}
               expectedResult={currentExpectedResult()}
+              steps={currentTask()?.steps ?? []}
               enabled={isEnabled()}
               toggling={toggling()}
               nextRuns={nextRunTimes()}
@@ -361,6 +363,7 @@ function TaskSettingsSheet(props: {
   schedule: string;
   description: string;
   expectedResult: string;
+  steps: TaskStep[];
   enabled: boolean;
   toggling: boolean;
   nextRuns: number[];
@@ -428,7 +431,13 @@ function TaskSettingsSheet(props: {
             <Text testID="detail-settings-expected-result" style={sheetProseStyle()}>
               {props.expectedResult}
             </Text>
+            <If when={props.steps.length >= 2}>
+              <PlanStepsPreview testID="detail-plan-steps" steps={props.steps} />
+            </If>
           </SheetSection>
+        </If>
+        <If when={props.expectedResult.length === 0 && props.steps.length >= 2}>
+          <PlanStepsPreview testID="detail-plan-steps" steps={props.steps} />
         </If>
 
         {/* The schedule's own switch sits with its next runs: turning it off

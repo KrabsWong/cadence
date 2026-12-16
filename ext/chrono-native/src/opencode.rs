@@ -30,6 +30,7 @@
 //! the database path so background workers can record their runs.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -104,6 +105,9 @@ pub struct IntentDraft {
     /// `amber`, `sage`, or `slate`.
     #[serde(alias = "icon_type")]
     pub icon_type: String,
+    /// Optional sequential steps; empty for simple single-stage tasks.
+    #[serde(default)]
+    pub steps: Vec<db::TaskStep>,
 }
 
 impl IntentDraft {
@@ -120,6 +124,7 @@ impl IntentDraft {
         self.output_mode =
             normalize_choice(&self.output_mode, &["table", "report", "summary"], "table");
         self.icon_type = normalize_choice(&self.icon_type, &["amber", "sage", "slate"], "amber");
+        self.steps = db::normalize_task_steps(&self.steps);
     }
 }
 
@@ -239,6 +244,13 @@ pub fn parse_prompt(user_input: &str, locale: &str) -> String {
              \"etc.\", \"key items\" or \"and so on\". No developer words either.\n\
              - outputMode: exactly one of table (data compared row by row), report (a longer analysis) or summary (a short answer)\n\
              - iconType: exactly one of amber, sage or slate\n\
+             - steps: an optional ordered list of 2-4 sequential stages, each {{\"title\": \"...\", \"instruction\": \"...\"}}. \
+             Default to [] for simple single-stage tasks (price checks, simple lookups, git sync, short summaries). \
+             ONLY split into 2-4 sequential steps when the task genuinely benefits from multi-stage context isolation \
+             (for example: discovery/overview -> deep-dive on discovered items -> final synthesis, heavy multi-source \
+             gathering -> structured analysis, or when the user explicitly describes sequential phases). \
+             When steps are used, keep titles short and plain-language (no developer jargon), make each instruction \
+             self-contained for its stage, and preserve every concrete entity, path, symbol, number and constraint.\n\
              \n\
              Hard rules (never break them):\n\
              1. Only add, never drop — polish for precision, NEVER summarize away detail. Polishing means clarifying structure, unifying \
@@ -269,7 +281,8 @@ pub fn parse_prompt(user_input: &str, locale: &str) -> String {
              {RESULT_START}\n\
              {{ \"title\": \"...\", \"cronExpr\": \"0 10 * * *\", \"scheduleHumanZh\": \"...\", \
              \"scheduleHumanEn\": \"...\", \"taskPrompt\": \"...\", \"summaryHuman\": \"...\", \
-             \"expectedResult\": \"...\", \"outputMode\": \"table\", \"iconType\": \"amber\" }}\n\
+             \"expectedResult\": \"...\", \"outputMode\": \"table\", \"iconType\": \"amber\", \
+             \"steps\": [{{\"title\": \"...\", \"instruction\": \"...\"}}] }}\n\
              {RESULT_END}\n\
              \n\
              The user's description:\n\
@@ -298,6 +311,11 @@ pub fn parse_prompt(user_input: &str, locale: &str) -> String {
              用户提到的具体股票代码/ETF/指数、指标名、数值参数与时间窗口、章节结构、数据源名单、本地路径与命令必须逐项写全，严禁用「等」「若干」模糊带过。同样不要出现研发黑话。\n\
              - outputMode：只能是 table（适合逐行对比的数据）、report（适合长文分析）或 summary（适合简短结论）之一\n\
              - iconType：只能是 amber、sage 或 slate 之一\n\
+             - steps：可选的有序步骤列表，最多 2～4 步，每步格式为 {{\"title\": \"...\", \"instruction\": \"...\"}}。\
+             简单单阶段任务（查价格、简单查询、git 同步、简短总结等）默认给 []。\
+             只有任务确实需要多阶段上下文隔离时才拆成 2～4 个顺序步骤（例如：发现/概览 -> 对入围条目深入分析 -> 最终汇总；\
+             多来源大量收集 -> 结构化分析；或用户明确描述了先后阶段）。\
+             使用 steps 时，title 要简短直白（不要研发黑话），每一步的 instruction 都要能独立执行，并完整保留所有具体实体、路径、代码、数字与限制。\n\
              \n\
              四条硬规则（绝不可违背）：\n\
              1. 只增不减、绝不吞细节：润色是为了更精准，绝不是做缩写或摘要。用户给的是短句时，主动补全合理范围与交付结构；\
@@ -312,7 +330,8 @@ pub fn parse_prompt(user_input: &str, locale: &str) -> String {
              {RESULT_START}\n\
              {{ \"title\": \"...\", \"cronExpr\": \"0 10 * * *\", \"scheduleHumanZh\": \"...\", \
              \"scheduleHumanEn\": \"...\", \"taskPrompt\": \"...\", \"summaryHuman\": \"...\", \
-             \"expectedResult\": \"...\", \"outputMode\": \"table\", \"iconType\": \"amber\" }}\n\
+             \"expectedResult\": \"...\", \"outputMode\": \"table\", \"iconType\": \"amber\", \
+             \"steps\": [{{\"title\": \"...\", \"instruction\": \"...\"}}] }}\n\
              {RESULT_END}\n\
              \n\
              用户的描述：\n\
@@ -353,12 +372,20 @@ pub fn refine_prompt(previous: &IntentDraft, feedback: &str, locale: &str) -> St
              - Keep cronExpr the same unless the user changed the timing.\n\
              - scheduleHumanZh, scheduleHumanEn, outputMode and iconType must always be present and consistent \
              with the rest of the draft.\n\
+             - steps: keep the draft's steps unless the feedback changes the task's complexity or phases. Default to [] \
+             for simple single-stage tasks (price checks, simple lookups, git sync, short summaries). ONLY split into \
+             2-4 sequential steps when the task genuinely benefits from multi-stage context isolation (discovery/overview \
+             -> deep-dive on discovered items -> final synthesis, heavy multi-source gathering -> structured analysis, \
+             or when the user explicitly describes sequential phases). Keep titles short and plain-language (no developer \
+             jargon), and make each instruction self-contained while preserving every concrete entity, path, symbol, \
+             number and constraint.\n\
              \n\
              Answer exactly in this shape:\n\
              {RESULT_START}\n\
              {{ \"title\": \"...\", \"cronExpr\": \"...\", \"scheduleHumanZh\": \"...\", \
              \"scheduleHumanEn\": \"...\", \"taskPrompt\": \"...\", \"summaryHuman\": \"...\", \
-             \"expectedResult\": \"...\", \"outputMode\": \"table\", \"iconType\": \"amber\" }}\n\
+             \"expectedResult\": \"...\", \"outputMode\": \"table\", \"iconType\": \"amber\", \
+             \"steps\": [{{\"title\": \"...\", \"instruction\": \"...\"}}] }}\n\
              {RESULT_END}\n\
              \n\
              The current draft:\n\
@@ -386,12 +413,16 @@ pub fn refine_prompt(previous: &IntentDraft, feedback: &str, locale: &str) -> St
              - summaryHuman 与 expectedResult 里绝不能出现 JSON、字段名、prompt、接口、cron、markdown 语法等研发黑话。\n\
              - 用户没有提到时间时，保持原来的 cronExpr 不变。\n\
              - scheduleHumanZh、scheduleHumanEn、outputMode、iconType 每次都要给出，并与草稿其他部分保持一致。\n\
+             - steps：除非补充意见改变了任务的复杂度或阶段划分，否则保持草稿原有的 steps。简单单阶段任务（查价格、简单查询、git 同步、简短总结等）默认给 []。\
+             只有任务确实需要多阶段上下文隔离时才拆成 2～4 个顺序步骤（发现/概览 -> 对入围条目深入分析 -> 最终汇总；多来源大量收集 -> 结构化分析；或用户明确描述了先后阶段）。\
+             title 要简短直白（不要研发黑话），每一步的 instruction 都要能独立执行，并完整保留所有具体实体、路径、代码、数字与限制。\n\
              \n\
              请严格按下面的格式输出：\n\
              {RESULT_START}\n\
              {{ \"title\": \"...\", \"cronExpr\": \"...\", \"scheduleHumanZh\": \"...\", \
              \"scheduleHumanEn\": \"...\", \"taskPrompt\": \"...\", \"summaryHuman\": \"...\", \
-             \"expectedResult\": \"...\", \"outputMode\": \"table\", \"iconType\": \"amber\" }}\n\
+             \"expectedResult\": \"...\", \"outputMode\": \"table\", \"iconType\": \"amber\", \
+             \"steps\": [{{\"title\": \"...\", \"instruction\": \"...\"}}] }}\n\
              {RESULT_END}\n\
              \n\
              当前草稿：\n\
@@ -706,14 +737,30 @@ fn run_opencode(
     prompt: &str,
     timeout: Duration,
 ) -> Result<String, RunFailure> {
-    let mut child = Command::new(opencode)
+    run_opencode_in_dir(opencode, model, prompt, timeout, None)
+}
+
+/// Like [`run_opencode`], optionally running the child in `cwd`.
+fn run_opencode_in_dir(
+    opencode: &Path,
+    model: &str,
+    prompt: &str,
+    timeout: Duration,
+    cwd: Option<&Path>,
+) -> Result<String, RunFailure> {
+    let mut command = Command::new(opencode);
+    command
         .arg("run")
         .arg("--model")
         .arg(model)
         .arg(prompt)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    let mut child = command
         .spawn()
         .map_err(|error| RunFailure::Unavailable(format!("could not start opencode: {error}")))?;
 
@@ -901,6 +948,16 @@ pub enum ExecutionError {
     TimedOut(u64),
     /// The answer carried nothing readable.
     Unusable(String),
+    /// One step of a multi-step run failed; carries the already-friendly
+    /// inner message so the outer message can name the step.
+    StepFailed {
+        /// One-based step number.
+        step_number: usize,
+        /// The step's title.
+        title: String,
+        /// The plain-language reason the step failed.
+        message: String,
+    },
 }
 
 impl ExecutionError {
@@ -924,6 +981,16 @@ impl ExecutionError {
                 "This run didn't produce a readable result. Please try again later.".to_owned()
             }
             ExecutionError::Unusable(_) => "这次没有拿到可用的结果，稍后再试一次就好。".to_owned(),
+            ExecutionError::StepFailed {
+                step_number,
+                title,
+                message,
+            } if english => format!("Step {step_number} (\"{title}\") couldn't finish: {message}"),
+            ExecutionError::StepFailed {
+                step_number,
+                title,
+                message,
+            } => format!("第 {step_number} 步「{title}」未能完成：{message}"),
         }
     }
 }
@@ -936,6 +1003,11 @@ impl std::fmt::Display for ExecutionError {
                 write!(f, "execution timed out after {seconds}s")
             }
             ExecutionError::Unusable(reason) => write!(f, "unusable execution answer: {reason}"),
+            ExecutionError::StepFailed {
+                step_number,
+                title,
+                message,
+            } => write!(f, "step {step_number} ({title}) failed: {message}"),
         }
     }
 }
@@ -1097,6 +1169,238 @@ fn summary_prompt(task_prompt: &str, locale: &str) -> String {
              - 直接写结果正文，不要写开场白。"
         )
     }
+}
+
+/// How many characters of a previous step's output are inlined into the next
+/// step's prompt before pointing the model at the full file in `run_dir`.
+const STEP_CONTEXT_INLINE_LIMIT: usize = 12_000;
+
+/// Truncates on a character boundary, reporting whether anything was cut.
+fn truncate_for_context(text: &str, limit: usize) -> (String, bool) {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(limit).collect();
+    (head, chars.next().is_some())
+}
+
+/// Renders previous step outputs with their workspace file paths, truncating
+/// long outputs safely and pointing to the full file.
+fn previous_steps_context(
+    previous_steps: &[db::TaskRunStep],
+    run_dir: &Path,
+    locale: &str,
+) -> String {
+    if previous_steps.is_empty() {
+        return if is_english(locale) {
+            "(no previous steps yet)".to_owned()
+        } else {
+            "（暂无前序步骤）".to_owned()
+        };
+    }
+    let english = is_english(locale);
+    let mut blocks = Vec::new();
+    for step in previous_steps {
+        let number = step.step_index + 1;
+        let path = run_dir.join(format!("step-{number}.md"));
+        let path_text = path.display().to_string();
+        let title = step.title.trim();
+        let mut block = if english {
+            format!("### Step {number}: {title}\nFile: {path_text}")
+        } else {
+            format!("### 第 {number} 步：{title}\n文件：{path_text}")
+        };
+        if let Some(output) = step
+            .output_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            let (inline, truncated) = truncate_for_context(output, STEP_CONTEXT_INLINE_LIMIT);
+            block.push_str("\n\n");
+            block.push_str(&inline);
+            if truncated {
+                block.push_str("\n\n");
+                if english {
+                    block.push_str(&format!(
+                        "(Output truncated to {STEP_CONTEXT_INLINE_LIMIT} characters. Read the full file at {path_text} for the rest.)"
+                    ));
+                } else {
+                    block.push_str(&format!(
+                        "（以上内容较长，已截断为前 {STEP_CONTEXT_INLINE_LIMIT} 个字符；完整内容请读取 {path_text}。）"
+                    ));
+                }
+            }
+        }
+        blocks.push(block);
+    }
+    blocks.join("\n\n")
+}
+
+/// Builds the prompt for an intermediate step of a multi-step run. The step
+/// runs in a fresh session and outputs Markdown (no JSON sentinels) for the
+/// next stage, with its work saved in the shared `run_dir`.
+pub fn intermediate_step_prompt(
+    task_prompt: &str,
+    steps: &[db::TaskStep],
+    step_index: usize,
+    run_dir: &Path,
+    previous_steps: &[db::TaskRunStep],
+    locale: &str,
+    browser_note: Option<&str>,
+) -> String {
+    let step = steps.get(step_index).cloned().unwrap_or_default();
+    let title = step.title.trim();
+    let instruction = step.instruction.trim();
+    let goal = task_prompt.trim();
+    let total_steps = steps.len().max(step_index + 1);
+    let number = step_index + 1;
+    let run_dir_text = run_dir.display().to_string();
+    let context = previous_steps_context(previous_steps, run_dir, locale);
+
+    let mut prompt = if is_english(locale) {
+        format!(
+            "You are running step {number} of {total_steps} in a multi-step scheduled task inside \
+             Cadence, a personal task assistant. Each step runs in a fresh session with its own \
+             context; only the information below and the shared workspace directory are available.\n\
+             \n\
+             Overall task goal:\n\
+             {goal}\n\
+             \n\
+             Current step: {number} of {total_steps}\n\
+             Step title: {title}\n\
+             Step instruction:\n\
+             {instruction}\n\
+             \n\
+             Shared workspace directory:\n\
+             {run_dir_text}\n\
+             Earlier steps' Markdown outputs are saved there as step-1.md, step-2.md, and so on, and \
+             any files you create there are available to later steps. Always refer to files by their \
+             exact paths.\n\
+             \n\
+             Previous steps' outputs:\n\
+             {context}\n\
+             \n\
+             Rules for this step:\n\
+             - Complete only the current step; do not try to produce the final deliverable yet.\n\
+             - Output high-density, well-structured Markdown directly in your reply. Do NOT use JSON \
+             or sentinel markers and do NOT wrap the answer in JSON.\n\
+             - Preserve exact file paths, symbols, tickers, names, numbers, thresholds, dates, and \
+             any shortlist or ranking the next stage needs. Do not summarize away concrete details.\n\
+             - Read the full files in the shared workspace whenever an inline excerpt is truncated \
+             or more context is needed."
+        )
+    } else {
+        format!(
+            "你是「如期 Cadence」的任务执行助手，正在执行一个多步骤定时任务的第 {number} 步（共 {total_steps} 步）。\
+             每一步都在全新的独立上下文中运行，只能看到下面的信息以及共享工作目录。\n\
+             \n\
+             整体任务目标：\n\
+             {goal}\n\
+             \n\
+             当前步骤：第 {number} 步 / 共 {total_steps} 步\n\
+             步骤标题：{title}\n\
+             步骤指令：\n\
+             {instruction}\n\
+             \n\
+             共享工作目录：\n\
+             {run_dir_text}\n\
+             前序步骤的 Markdown 结果会保存在该目录下的 step-1.md、step-2.md 等文件中，\
+             你在该目录创建的文件也会留给后续步骤使用。引用文件时请写出准确路径。\n\
+             \n\
+             前序步骤输出：\n\
+             {context}\n\
+             \n\
+             本步骤要求：\n\
+             - 只完成当前步骤，不要提前生成最终交付结果。\n\
+             - 直接在回复中输出高信息密度、结构清晰的 Markdown。不要输出 JSON 或哨兵标记，也不要把答案包在 JSON 里。\n\
+             - 完整保留准确的路径、代码标识、名称、数字、阈值、日期，以及下一阶段需要的任何入围名单或排名；绝不要用概括吞掉具体细节。\n\
+             - 如果上面的内联摘录被截断或需要更多上下文，请读取共享工作目录中的完整文件。"
+        )
+    };
+
+    if let Some(note) = browser_note {
+        let note = note.trim();
+        if !note.is_empty() {
+            prompt.push_str("\n\n");
+            prompt.push_str(note);
+        }
+    }
+    prompt
+}
+
+/// Builds the task instruction for the final step of a multi-step run. It is
+/// handed to [`ExecutionClient::execute_in_dir`], which wraps it in the
+/// output-mode prompt so the final answer follows `table`/`report`/`summary`
+/// and the tolerant parser.
+pub fn final_step_instruction(
+    task_prompt: &str,
+    step: &db::TaskStep,
+    total_steps: usize,
+    run_dir: &Path,
+    previous_steps: &[db::TaskRunStep],
+    schema_anchor: Option<&str>,
+    locale: &str,
+) -> String {
+    let title = step.title.trim();
+    let instruction = step.instruction.trim();
+    let goal = task_prompt.trim();
+    let total_steps = total_steps.max(1);
+    let run_dir_text = run_dir.display().to_string();
+    let context = previous_steps_context(previous_steps, run_dir, locale);
+
+    let mut instruction_text = if is_english(locale) {
+        format!(
+            "You are running the final step ({total_steps} of {total_steps}) of a multi-step \
+             scheduled task inside Cadence, a personal task assistant.\n\
+             \n\
+             Overall task goal:\n\
+             {goal}\n\
+             \n\
+             Final step title: {title}\n\
+             Final step instruction:\n\
+             {instruction}\n\
+             \n\
+             Shared workspace directory:\n\
+             {run_dir_text}\n\
+             Earlier steps' Markdown outputs are saved there as step-1.md, step-2.md, and so on.\n\
+             \n\
+             Previous steps' outputs:\n\
+             {context}\n\
+             \n\
+             Use the previous steps' outputs and files in the shared workspace to produce the final \
+             result for the overall goal. Preserve exact paths, symbols, tickers, names, numbers, \
+             thresholds, dates and caveats from earlier steps; do not omit required details."
+        )
+    } else {
+        format!(
+            "你是「如期 Cadence」的任务执行助手，正在执行一个多步骤定时任务的最后一步（第 {total_steps} 步 / 共 {total_steps} 步）。\n\
+             \n\
+             整体任务目标：\n\
+             {goal}\n\
+             \n\
+             最后一步标题：{title}\n\
+             最后一步指令：\n\
+             {instruction}\n\
+             \n\
+             共享工作目录：\n\
+             {run_dir_text}\n\
+             前序步骤的 Markdown 结果保存在该目录下的 step-1.md、step-2.md 等文件中。\n\
+             \n\
+             前序步骤输出：\n\
+             {context}\n\
+             \n\
+             请结合前序步骤输出与共享工作目录中的文件，围绕整体任务目标产出最终结果。\
+             完整保留前序步骤中的准确路径、代码标识、名称、数字、阈值、日期与限制说明，不要遗漏必需信息。"
+        )
+    };
+
+    if let Some(anchor) = schema_anchor {
+        let anchor = anchor.trim();
+        if !anchor.is_empty() {
+            instruction_text.push_str("\n\n");
+            instruction_text.push_str(anchor);
+        }
+    }
+    instruction_text
 }
 
 /// Reads a task execution's answer through the three tolerant layers:
@@ -1543,13 +1847,25 @@ impl ExecutionClient {
 
     /// Runs one task and reads its answer.
     pub fn execute(&self, task: &ExecutionTask<'_>) -> Result<ParsedExecution, ExecutionError> {
+        self.execute_in_dir(task, None)
+    }
+
+    /// Runs one task in `cwd` (when given) and reads its answer.
+    pub fn execute_in_dir(
+        &self,
+        task: &ExecutionTask<'_>,
+        cwd: Option<&Path>,
+    ) -> Result<ParsedExecution, ExecutionError> {
         let prompt = execution_prompt(
             task.task_prompt,
             task.output_mode,
             task.locale,
             task.browser_note,
         );
-        self.execute_prompt(&prompt, task.output_mode, task.locale)
+        match cwd {
+            Some(dir) => self.execute_prompt_in_dir(&prompt, task.output_mode, task.locale, Some(dir)),
+            None => self.execute_prompt(&prompt, task.output_mode, task.locale),
+        }
     }
 
     /// Runs an already-built prompt and reads its answer.
@@ -1559,14 +1875,45 @@ impl ExecutionClient {
         output_mode: &str,
         locale: &str,
     ) -> Result<ParsedExecution, ExecutionError> {
-        let output =
-            run_opencode(&self.opencode, &self.model, prompt, self.timeout).map_err(|failure| {
-                match failure {
-                    RunFailure::Unavailable(reason) => ExecutionError::Unavailable(reason),
-                    RunFailure::TimedOut(seconds) => ExecutionError::TimedOut(seconds),
-                }
-            })?;
+        self.execute_prompt_in_dir(prompt, output_mode, locale, None)
+    }
+
+    fn execute_prompt_in_dir(
+        &self,
+        prompt: &str,
+        output_mode: &str,
+        locale: &str,
+        cwd: Option<&Path>,
+    ) -> Result<ParsedExecution, ExecutionError> {
+        let output = run_opencode_in_dir(&self.opencode, &self.model, prompt, self.timeout, cwd)
+            .map_err(run_failure_to_execution_error)?;
         parse_execution_output(&output, output_mode, locale).map_err(ExecutionError::Unusable)
+    }
+
+    /// Runs an already-built prompt in `cwd` and returns cleaned Markdown,
+    /// failing with [`ExecutionError::Unusable`] when nothing readable came
+    /// back.
+    pub fn execute_raw_in_dir(
+        &self,
+        prompt: &str,
+        cwd: Option<&Path>,
+    ) -> Result<String, ExecutionError> {
+        let output = run_opencode_in_dir(&self.opencode, &self.model, prompt, self.timeout, cwd)
+            .map_err(run_failure_to_execution_error)?;
+        let cleaned = clean_markdown(&output);
+        if cleaned.is_empty() {
+            return Err(ExecutionError::Unusable(
+                "the answer carried no readable result".to_owned(),
+            ));
+        }
+        Ok(cleaned)
+    }
+}
+
+fn run_failure_to_execution_error(failure: RunFailure) -> ExecutionError {
+    match failure {
+        RunFailure::Unavailable(reason) => ExecutionError::Unavailable(reason),
+        RunFailure::TimedOut(seconds) => ExecutionError::TimedOut(seconds),
     }
 }
 
@@ -1627,11 +1974,24 @@ struct ExecutionJob {
     task_id: String,
     run_id: String,
     task_prompt: String,
+    steps: Vec<db::TaskStep>,
+    schema_anchor: Option<String>,
     output_mode: String,
     locale: String,
     model: Option<String>,
     browser_note: Option<String>,
     timeout: Duration,
+}
+
+/// Removes a multi-step run's temporary workspace when the run finishes.
+struct RunDirGuard {
+    path: PathBuf,
+}
+
+impl Drop for RunDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
 }
 
 /// The queue, the tasks holding a slot, and how many workers are active.
@@ -1717,11 +2077,6 @@ impl ExecutionManager {
             return Err(StartError::NotFound);
         };
 
-        let effective_prompt = match schema_anchor {
-            Some(anchor) => format!("{}\n\n{}", task.task_prompt.trim(), anchor),
-            None => task.task_prompt.clone(),
-        };
-
         let locale = settings.locale.clone();
         let browser_note = if self.browser_ready(&settings) {
             Some(browser_note(&locale))
@@ -1742,7 +2097,9 @@ impl ExecutionManager {
         let job = ExecutionJob {
             task_id: task_id.to_owned(),
             run_id: run.id.clone(),
-            task_prompt: effective_prompt,
+            task_prompt: task.task_prompt.clone(),
+            steps: db::normalize_task_steps(&task.steps),
+            schema_anchor,
             output_mode: task.output_mode.clone(),
             locale,
             model,
@@ -1866,12 +2223,127 @@ impl ExecutionManager {
                 .ok_or_else(|| ExecutionError::Unavailable("no model is configured".to_owned()))?,
         };
 
-        ExecutionClient::new(opencode, model)
-            .with_timeout(job.timeout)
-            .execute(
-                &ExecutionTask::new(&job.task_prompt, &job.output_mode, &job.locale)
+        let client = ExecutionClient::new(opencode, model).with_timeout(job.timeout);
+
+        // Simple single-step tasks keep the original path exactly: no
+        // temporary workspace and no step rows.
+        if job.steps.len() <= 1 {
+            let effective_prompt = match job.schema_anchor.as_deref() {
+                Some(anchor) => format!("{}\n\n{}", job.task_prompt.trim(), anchor),
+                None => job.task_prompt.clone(),
+            };
+            return client.execute(
+                &ExecutionTask::new(&effective_prompt, &job.output_mode, &job.locale)
                     .with_browser_note(job.browser_note.as_deref()),
-            )
+            );
+        }
+
+        let run_dir = std::env::temp_dir().join(format!("cadence-run-{}", job.run_id));
+        fs::create_dir_all(&run_dir).map_err(|error| {
+            ExecutionError::Unavailable(format!("could not create run workspace: {error}"))
+        })?;
+        let _guard = RunDirGuard {
+            path: run_dir.clone(),
+        };
+
+        let total_steps = job.steps.len();
+        let mut previous_steps: Vec<db::TaskRunStep> = Vec::new();
+        for (idx, step) in job.steps.iter().enumerate() {
+            let step_row = match self.with_db(|db| {
+                db.begin_run_step(&job.run_id, idx as i64, &step.title)
+            }) {
+                Ok(row) => row,
+                Err(error) => return Err(ExecutionError::Unavailable(error)),
+            };
+            self.note_changed(&job.task_id);
+
+            let outcome: Result<Option<ParsedExecution>, ExecutionError> =
+                if idx + 1 < total_steps {
+                    let prompt = intermediate_step_prompt(
+                        &job.task_prompt,
+                        &job.steps,
+                        idx,
+                        &run_dir,
+                        &previous_steps,
+                        &job.locale,
+                        job.browser_note.as_deref(),
+                    );
+                    match client.execute_raw_in_dir(&prompt, Some(&run_dir)) {
+                        Ok(cleaned) => {
+                            let path = run_dir.join(format!("step-{}.md", idx + 1));
+                            match fs::write(&path, &cleaned) {
+                                Ok(()) => match self.with_db(|db| {
+                                    db.finish_run_step(&step_row.id, "success", Some(&cleaned))
+                                }) {
+                                    Ok(()) => {
+                                        let mut finished = step_row.clone();
+                                        finished.status = "success".to_owned();
+                                        finished.output_text = Some(cleaned);
+                                        previous_steps.push(finished);
+                                        self.note_changed(&job.task_id);
+                                        Ok(None)
+                                    }
+                                    Err(error) => Err(ExecutionError::Unavailable(error)),
+                                },
+                                Err(error) => Err(ExecutionError::Unavailable(format!(
+                                    "could not save step output: {error}"
+                                ))),
+                            }
+                        }
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    let instruction = final_step_instruction(
+                        &job.task_prompt,
+                        step,
+                        total_steps,
+                        &run_dir,
+                        &previous_steps,
+                        job.schema_anchor.as_deref(),
+                        &job.locale,
+                    );
+                    let task =
+                        ExecutionTask::new(&instruction, &job.output_mode, &job.locale)
+                            .with_browser_note(job.browser_note.as_deref());
+                    match client.execute_in_dir(&task, Some(&run_dir)) {
+                        Ok(parsed) => match self.with_db(|db| {
+                            db.finish_run_step(
+                                &step_row.id,
+                                "success",
+                                Some(&parsed.summary_line),
+                            )
+                        }) {
+                            Ok(()) => {
+                                self.note_changed(&job.task_id);
+                                Ok(Some(parsed))
+                            }
+                            Err(error) => Err(ExecutionError::Unavailable(error)),
+                        },
+                        Err(error) => Err(error),
+                    }
+                };
+
+            match outcome {
+                Ok(Some(parsed)) => return Ok(parsed),
+                Ok(None) => continue,
+                Err(error) => {
+                    let message = error.friendly_message(&job.locale);
+                    let _ = self.with_db(|db| {
+                        db.finish_run_step(&step_row.id, "failed", Some(&message))
+                    });
+                    self.note_changed(&job.task_id);
+                    return Err(ExecutionError::StepFailed {
+                        step_number: idx + 1,
+                        title: step.title.clone(),
+                        message,
+                    });
+                }
+            }
+        }
+
+        Err(ExecutionError::Unusable(
+            "the multi-step run produced no result".to_owned(),
+        ))
     }
 
     // ---- state for `poll_events` -----------------------------------------
@@ -2103,6 +2575,7 @@ mod tests {
             expected_result: "一张按城市与油品标号逐行对比的价格表，并附一句整体走势说明".to_owned(),
             output_mode: "table".to_owned(),
             icon_type: "amber".to_owned(),
+            steps: Vec::new(),
         }
     }
 
@@ -2163,6 +2636,42 @@ mod tests {
         assert!(refined_en.contains("make it weekdays at 9:30"));
         assert!(refined_en.contains(&draft.cron_expr));
         assert!(refined_en.contains("expectedResult"));
+        assert!(refined_en.contains("Only add, never drop"));
+    }
+
+    #[test]
+    fn prompts_describe_optional_steps_rules() {
+        let zh = parse_prompt("每天早上十点查油价", "zh-CN");
+        assert!(zh.contains("steps"));
+        assert!(zh.contains("\"steps\""));
+        assert!(zh.contains("默认给 []"));
+        assert!(zh.contains("2～4"));
+        assert!(zh.contains("多阶段上下文隔离"));
+        assert!(zh.contains("不要研发黑话"));
+        assert!(zh.contains("只增不减、绝不吞细节"));
+
+        let en = parse_prompt("every day at ten, fuel prices", "en-US");
+        assert!(en.contains("steps"));
+        assert!(en.contains("\"steps\""));
+        assert!(en.contains("Default to []"));
+        assert!(en.contains("2-4"));
+        assert!(en.contains("multi-stage context isolation"));
+        assert!(en.contains("plain-language"));
+        assert!(en.contains("Only add, never drop"));
+
+        let draft = sample_draft();
+        let refined_zh = refine_prompt(&draft, "拆成多个阶段", "zh-CN");
+        assert!(refined_zh.contains("steps"));
+        assert!(refined_zh.contains("默认给 []"));
+        assert!(refined_zh.contains("2～4"));
+        assert!(refined_zh.contains("多阶段上下文隔离"));
+        assert!(refined_zh.contains("只增不减"));
+
+        let refined_en = refine_prompt(&draft, "split into phases", "en");
+        assert!(refined_en.contains("steps"));
+        assert!(refined_en.contains("Default to []"));
+        assert!(refined_en.contains("2-4"));
+        assert!(refined_en.contains("multi-stage context isolation"));
         assert!(refined_en.contains("Only add, never drop"));
     }
 
@@ -2558,6 +3067,106 @@ mod tests {
         assert!(!execution_prompt("查询油价", "table", "zh-CN", None).contains("Ego Lite"));
     }
 
+    #[test]
+    fn step_prompts_include_goal_progress_workspace_and_safe_truncation() {
+        let steps = vec![
+            crate::db::TaskStep {
+                title: "Discover".to_owned(),
+                instruction: "Find trending repos".to_owned(),
+            },
+            crate::db::TaskStep {
+                title: "Deep dive".to_owned(),
+                instruction: "Inspect the shortlist".to_owned(),
+            },
+        ];
+        let run_dir = Path::new("/tmp/cadence-run-test");
+        let long_output = format!("HEAD-{}", "x".repeat(13_000));
+        let previous = vec![crate::db::TaskRunStep {
+            id: "step-row".to_owned(),
+            run_id: "run".to_owned(),
+            step_index: 0,
+            title: "Discover".to_owned(),
+            status: "success".to_owned(),
+            started_at: 1,
+            finished_at: Some(2),
+            duration_ms: Some(1),
+            output_text: Some(long_output.clone()),
+        }];
+
+        let zh = intermediate_step_prompt(
+            "整体目标",
+            &steps,
+            1,
+            run_dir,
+            &previous,
+            "zh-CN",
+            Some("浏览器补充说明"),
+        );
+        assert!(zh.contains("整体目标"));
+        assert!(zh.contains("第 2 步"));
+        assert!(zh.contains("Deep dive"));
+        assert!(zh.contains("Inspect the shortlist"));
+        assert!(zh.contains("/tmp/cadence-run-test"));
+        assert!(zh.contains("step-1.md"));
+        assert!(zh.contains("12000"));
+        assert!(zh.contains("已截断"));
+        assert!(zh.contains(&format!(
+            "HEAD-{}",
+            "x".repeat(STEP_CONTEXT_INLINE_LIMIT - 5)
+        )));
+        assert!(!zh.contains(&long_output));
+        assert!(zh.contains("浏览器补充说明"));
+        assert!(!zh.contains(RESULT_START));
+        assert!(!zh.contains(RESULT_END));
+
+        let en = intermediate_step_prompt(
+            "overall goal",
+            &steps,
+            0,
+            run_dir,
+            &[],
+            "en-US",
+            None,
+        );
+        assert!(en.contains("overall goal"));
+        assert!(en.contains("step 1 of 2"));
+        assert!(en.contains("Step title: Discover"));
+        assert!(en.contains("Find trending repos"));
+        assert!(en.contains("(no previous steps yet)"));
+        assert!(!en.contains("Ego Lite"));
+
+        let final_instruction = final_step_instruction(
+            "overall goal",
+            &steps[1],
+            2,
+            run_dir,
+            &previous,
+            Some("Structure lock here"),
+            "en-US",
+        );
+        assert!(final_instruction.contains("overall goal"));
+        assert!(final_instruction.contains("final step"));
+        assert!(final_instruction.contains("Deep dive"));
+        assert!(final_instruction.contains("Inspect the shortlist"));
+        assert!(final_instruction.contains("step-1.md"));
+        assert!(final_instruction.contains("12000"));
+        assert!(final_instruction.contains("Structure lock here"));
+        assert!(!final_instruction.contains(&long_output));
+
+        let zh_final = final_step_instruction(
+            "整体目标",
+            &steps[1],
+            2,
+            run_dir,
+            &previous,
+            None,
+            "zh-CN",
+        );
+        assert!(zh_final.contains("最后一步"));
+        assert!(zh_final.contains("Deep dive"));
+        assert!(zh_final.contains("step-1.md"));
+    }
+
     // ---- execution result parsing -----------------------------------------
 
     #[test]
@@ -2732,6 +3341,7 @@ mod tests {
             icon_type: "amber".to_owned(),
             summary_human: "获取两地油价并按标号整理".to_owned(),
             expected_result: "一张按城市与油品标号对比的价格表".to_owned(),
+            steps: Vec::new(),
         }
     }
 
@@ -2856,6 +3466,263 @@ mod tests {
             "raw error leaked: {payload}"
         );
         assert!(!payload.contains("os error"), "raw error leaked: {payload}");
+    }
+
+    #[test]
+    fn step_failure_friendly_message_wraps_the_inner_message() {
+        let error = ExecutionError::StepFailed {
+            step_number: 2,
+            title: "Deep dive".to_owned(),
+            message: "inner reason".to_owned(),
+        };
+        assert_eq!(
+            error.friendly_message("zh-CN"),
+            "第 2 步「Deep dive」未能完成：inner reason"
+        );
+        assert_eq!(
+            error.friendly_message("en-US"),
+            "Step 2 (\"Deep dive\") couldn't finish: inner reason"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_multi_step_run_shares_workspace_and_records_every_step() {
+        let dir = TempDir::new("multi-step-ok");
+        let db_path = dir.path().join("nested").join("chrono.db");
+        let steps = vec![
+            crate::db::TaskStep {
+                title: "Discover trending repos".to_owned(),
+                instruction: "Find the top GitHub trending repositories.".to_owned(),
+            },
+            crate::db::TaskStep {
+                title: "Deep dive shortlist".to_owned(),
+                instruction: "Inspect the shortlisted repositories in depth.".to_owned(),
+            },
+            crate::db::TaskStep {
+                title: "Final synthesis".to_owned(),
+                instruction: "Write the final report.".to_owned(),
+            },
+        ];
+        let task_id = {
+            let db = crate::db::Db::open(&db_path).unwrap();
+            let mut draft = db_task_draft("0 10 * * *");
+            draft.output_mode = "report".to_owned();
+            draft.steps = steps.clone();
+            db.create_task(&draft, "每天十点扫描 GitHub Trending").unwrap().id
+        };
+
+        let count_file = dir.path().join("count.txt");
+        let cwd_log = dir.path().join("cwd.log");
+        let checks = dir.path().join("checks.log");
+        let body = r#"
+count=0
+if [ -f '__COUNT__' ]; then count=$(cat '__COUNT__'); fi
+count=$((count + 1))
+printf '%s' "$count" > '__COUNT__'
+pwd >> '__CWD__'
+prompt="$4"
+if [ "$count" -eq 1 ]; then
+  printf 'artifact-from-step-1' > shared-artifact.txt
+  cat <<'CHRONO_MD'
+## Trending
+- owner/repo-alpha 12345
+- owner/repo-beta 6789
+CHRONO_MD
+elif [ "$count" -eq 2 ]; then
+  if [ -f shared-artifact.txt ] && [ "$(cat shared-artifact.txt)" = "artifact-from-step-1" ]; then
+    printf 'shared-file-ok\n' >> '__CHECKS__'
+  else
+    printf 'missing shared file\n' >&2
+    exit 4
+  fi
+  if [ -f step-1.md ] && grep -F -q 'owner/repo-alpha' step-1.md; then
+    printf 'step-1-file-ok\n' >> '__CHECKS__'
+  else
+    printf 'missing step-1.md\n' >&2
+    exit 5
+  fi
+  if printf '%s' "$prompt" | grep -F -q 'owner/repo-alpha' && printf '%s' "$prompt" | grep -F -q 'step-1.md'; then
+    printf 'inline-handoff-ok\n' >> '__CHECKS__'
+  else
+    printf 'inline handoff missing\n' >&2
+    exit 6
+  fi
+  artifact=$(cat shared-artifact.txt)
+  printf '## Deep dive\n\n- owner/repo-alpha: 12345 stars (%s)\n' "$artifact"
+elif [ "$count" -eq 3 ]; then
+  if printf '%s' "$prompt" | grep -F -q 'owner/repo-alpha' && printf '%s' "$prompt" | grep -F -q 'step-2.md'; then
+    printf 'final-context-ok\n' >> '__CHECKS__'
+  else
+    printf 'final context missing\n' >&2
+    exit 7
+  fi
+  if printf '%s' "$prompt" | grep -F -q '<<<CHRONO_RESULT_START>>>' && printf '%s' "$prompt" | grep -F -q 'sections'; then
+    printf 'final-format-ok\n' >> '__CHECKS__'
+  else
+    printf 'final output mode prompt missing\n' >&2
+    exit 8
+  fi
+  cat <<'CHRONO_JSON'
+<<<CHRONO_RESULT_START>>>
+{"kpis":[{"label":"Repos","value":"2"}],"sections":[{"heading":"Final synthesis","body":"owner/repo-alpha and owner/repo-beta"}],"note":"Two repos analyzed"}
+<<<CHRONO_RESULT_END>>>
+CHRONO_JSON
+else
+  printf 'unexpected invocation\n' >&2
+  exit 9
+fi
+"#
+        .replace("__COUNT__", &count_file.display().to_string())
+        .replace("__CWD__", &cwd_log.display().to_string())
+        .replace("__CHECKS__", &checks.display().to_string());
+        let script = write_script(dir.path(), "opencode", &body);
+        let manager = manager_for(&dir, &script, Duration::from_secs(10));
+
+        let outcome = manager.start(&task_id, "manual").unwrap();
+        assert!(manager.wait_for_idle(Duration::from_secs(10)));
+
+        // One OpenCode invocation per step.
+        assert_eq!(fs::read_to_string(&count_file).unwrap(), "3");
+
+        // Shared files, step-1.md, inline handoff and final formatting all
+        // reached the model across fresh invocations.
+        let checks_text = fs::read_to_string(&checks).unwrap();
+        for marker in [
+            "shared-file-ok",
+            "step-1-file-ok",
+            "inline-handoff-ok",
+            "final-context-ok",
+            "final-format-ok",
+        ] {
+            assert!(
+                checks_text.contains(marker),
+                "missing marker {marker} in: {checks_text}"
+            );
+        }
+
+        // Every step ran in the same per-run workspace, which is cleaned up.
+        let cwds: Vec<String> = fs::read_to_string(&cwd_log)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(cwds.len(), 3);
+        assert_eq!(cwds[0], cwds[1]);
+        assert_eq!(cwds[1], cwds[2]);
+        assert!(cwds[0].ends_with(&format!("cadence-run-{}", outcome.run_id)));
+        assert!(!Path::new(&cwds[0]).exists());
+
+        let db = crate::db::Db::open(&db_path).unwrap();
+        let detail = db.get_run_detail(&outcome.run_id).unwrap().unwrap();
+        assert_eq!(detail.status, "success");
+        assert_eq!(detail.result_type.as_deref(), Some("report"));
+        assert_eq!(detail.summary_line.as_deref(), Some("Two repos analyzed"));
+        let report: ReportResult =
+            serde_json::from_str(detail.result_payload.as_ref().unwrap()).unwrap();
+        assert_eq!(report.sections[0].heading, "Final synthesis");
+        assert_eq!(report.sections[0].body, "owner/repo-alpha and owner/repo-beta");
+
+        // All three steps are recorded in order with their outputs.
+        assert_eq!(detail.steps.len(), 3);
+        for (index, step) in detail.steps.iter().enumerate() {
+            assert_eq!(step.step_index, index as i64);
+            assert_eq!(step.status, "success");
+            assert_eq!(step.title, steps[index].title);
+            assert!(step.finished_at.is_some());
+            assert!(step.duration_ms.is_some());
+        }
+        assert!(detail.steps[0]
+            .output_text
+            .as_deref()
+            .unwrap()
+            .contains("owner/repo-alpha"));
+        assert!(detail.steps[1]
+            .output_text
+            .as_deref()
+            .unwrap()
+            .contains("artifact-from-step-1"));
+        assert_eq!(detail.steps[2].output_text.as_deref(), Some("Two repos analyzed"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_multi_step_failure_preserves_completed_steps_and_names_the_failed_step() {
+        let dir = TempDir::new("multi-step-fail");
+        let db_path = dir.path().join("nested").join("chrono.db");
+        let steps = vec![
+            crate::db::TaskStep {
+                title: "Discover".to_owned(),
+                instruction: "Find trending repos.".to_owned(),
+            },
+            crate::db::TaskStep {
+                title: "Deep dive".to_owned(),
+                instruction: "Inspect the shortlist.".to_owned(),
+            },
+            crate::db::TaskStep {
+                title: "Synthesize".to_owned(),
+                instruction: "Write the final result.".to_owned(),
+            },
+        ];
+        let task_id = {
+            let db = crate::db::Db::open(&db_path).unwrap();
+            let mut draft = db_task_draft("0 10 * * *");
+            draft.output_mode = "report".to_owned();
+            draft.steps = steps.clone();
+            db.create_task(&draft, "每天十点扫描 GitHub Trending").unwrap().id
+        };
+
+        let count_file = dir.path().join("count.txt");
+        let body = r#"
+count=0
+if [ -f '__COUNT__' ]; then count=$(cat '__COUNT__'); fi
+count=$((count + 1))
+printf '%s' "$count" > '__COUNT__'
+if [ "$count" -eq 1 ]; then
+  printf '## Discovery\n\n- owner/repo-alpha\n'
+elif [ "$count" -eq 2 ]; then
+  printf 'boom\n' >&2
+  exit 1
+else
+  printf 'should not run\n' >&2
+  exit 9
+fi
+"#
+        .replace("__COUNT__", &count_file.display().to_string());
+        let script = write_script(dir.path(), "opencode", &body);
+        let manager = manager_for(&dir, &script, Duration::from_secs(10));
+
+        let outcome = manager.start(&task_id, "manual").unwrap();
+        assert!(manager.wait_for_idle(Duration::from_secs(10)));
+        assert_eq!(fs::read_to_string(&count_file).unwrap(), "2");
+
+        let db = crate::db::Db::open(&db_path).unwrap();
+        let detail = db.get_run_detail(&outcome.run_id).unwrap().unwrap();
+        let inner = ExecutionError::Unavailable("hidden".to_owned()).friendly_message("zh-CN");
+        let expected = format!("第 2 步「Deep dive」未能完成：{inner}");
+        assert_eq!(detail.status, "failed");
+        assert_eq!(detail.result_type.as_deref(), Some("error"));
+        assert_eq!(detail.summary_line.as_deref(), Some(expected.as_str()));
+        assert_eq!(detail.result_payload.as_deref(), Some(expected.as_str()));
+
+        // Step 1 stays persisted as success, step 2 is failed, and step 3
+        // never started.
+        assert_eq!(detail.steps.len(), 2);
+        assert_eq!(detail.steps[0].step_index, 0);
+        assert_eq!(detail.steps[0].title, "Discover");
+        assert_eq!(detail.steps[0].status, "success");
+        assert!(detail.steps[0]
+            .output_text
+            .as_deref()
+            .unwrap()
+            .contains("owner/repo-alpha"));
+        assert!(detail.steps[0].finished_at.is_some());
+        assert_eq!(detail.steps[1].step_index, 1);
+        assert_eq!(detail.steps[1].title, "Deep dive");
+        assert_eq!(detail.steps[1].status, "failed");
+        assert_eq!(detail.steps[1].output_text.as_deref(), Some(inner.as_str()));
+        assert!(detail.steps[1].finished_at.is_some());
+        assert!(detail.steps[1].duration_ms.is_some());
     }
 
     #[cfg(unix)]

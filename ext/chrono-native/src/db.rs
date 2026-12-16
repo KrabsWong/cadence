@@ -18,7 +18,74 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The schema version written to `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
+
+/// The maximum number of sequential steps a task may decompose into.
+pub const MAX_TASK_STEPS: usize = 4;
+
+/// One sequential stage of a multi-step task.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TaskStep {
+    /// A short, plain-language name for this stage.
+    pub title: String,
+    /// The self-contained instruction for this stage.
+    pub instruction: String,
+}
+
+/// Trims and normalizes task steps: drops empty instructions, caps at
+/// [`MAX_TASK_STEPS`], fills missing titles, and collapses a single remaining
+/// step to an empty list so simple tasks always stay `steps: []`.
+pub fn normalize_task_steps(steps: &[TaskStep]) -> Vec<TaskStep> {
+    let mut normalized = Vec::new();
+    for step in steps {
+        let instruction = step.instruction.trim();
+        if instruction.is_empty() {
+            continue;
+        }
+        let title = step.title.trim();
+        normalized.push(TaskStep {
+            title: if title.is_empty() {
+                format!("Step {}", normalized.len() + 1)
+            } else {
+                title.to_owned()
+            },
+            instruction: instruction.to_owned(),
+        });
+        if normalized.len() >= MAX_TASK_STEPS {
+            break;
+        }
+    }
+    if normalized.len() <= 1 {
+        Vec::new()
+    } else {
+        normalized
+    }
+}
+
+/// One recorded step execution of a task run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRunStep {
+    /// The step row's id.
+    pub id: String,
+    /// The run it belongs to.
+    pub run_id: String,
+    /// Zero-based position in the task's step list.
+    pub step_index: i64,
+    /// The step's short title.
+    pub title: String,
+    /// `running`, `success`, `failed`, or `interrupted`.
+    pub status: String,
+    /// When the step started, in epoch milliseconds.
+    pub started_at: i64,
+    /// When the step finished, in epoch milliseconds.
+    pub finished_at: Option<i64>,
+    /// How long it took, in milliseconds.
+    pub duration_ms: Option<i64>,
+    /// The step's output text or failure message.
+    pub output_text: Option<String>,
+}
 
 /// The port the local webhook trigger service listens on by default.
 pub const DEFAULT_WEBHOOK_PORT: u16 = 19820;
@@ -134,7 +201,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     webhook_token       TEXT NOT NULL UNIQUE,
     last_fired_minute   TEXT,
     created_at          INTEGER NOT NULL,
-    updated_at          INTEGER NOT NULL
+    updated_at          INTEGER NOT NULL,
+    steps_json          TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS task_runs (
@@ -152,6 +220,21 @@ CREATE TABLE IF NOT EXISTS task_runs (
 
 CREATE INDEX IF NOT EXISTS idx_task_runs_task_time
     ON task_runs(task_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS task_run_steps (
+    id              TEXT PRIMARY KEY,
+    run_id          TEXT NOT NULL REFERENCES task_runs(id) ON DELETE CASCADE,
+    step_index      INTEGER NOT NULL,
+    title           TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    started_at      INTEGER NOT NULL,
+    finished_at     INTEGER,
+    duration_ms     INTEGER,
+    output_text     TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_run_steps_run_idx
+    ON task_run_steps(run_id, step_index ASC);
 
 CREATE TABLE IF NOT EXISTS settings (
     key    TEXT PRIMARY KEY,
@@ -262,6 +345,9 @@ pub struct TaskItem {
     /// Upcoming scheduled trigger timestamps (epoch milliseconds).
     #[serde(default)]
     pub next_runs: Vec<i64>,
+    /// Sequential execution steps; empty for simple single-step tasks.
+    #[serde(default)]
+    pub steps: Vec<TaskStep>,
     /// When it was created, in epoch milliseconds.
     pub created_at: i64,
     /// When it was last changed, in epoch milliseconds.
@@ -301,6 +387,9 @@ pub struct TaskDraft {
     /// [`TaskDraft::summary_human`]. It becomes the task's instruction.
     #[serde(default, alias = "expected_result")]
     pub expected_result: String,
+    /// Sequential execution steps; empty for simple single-step tasks.
+    #[serde(default)]
+    pub steps: Vec<TaskStep>,
 }
 
 /// One execution of a task, as a history row shows it.
@@ -353,6 +442,9 @@ pub struct TaskRunDetail {
     pub summary_line: Option<String>,
     /// The full result: a JSON document (`table`/`report`) or plain text.
     pub result_payload: Option<String>,
+    /// The step executions of a multi-step run, in order.
+    #[serde(default)]
+    pub steps: Vec<TaskRunStep>,
 }
 
 /// A page of a task's history.
@@ -423,6 +515,14 @@ impl Db {
                     finished_at = COALESCE(finished_at, ?1),
                     duration_ms = COALESCE(duration_ms, ?1 - started_at),
                     summary_line = COALESCE(summary_line, '应用提前关闭，任务未完成')
+              WHERE status = 'running'",
+            params![now],
+        )?;
+        self.conn.execute(
+            "UPDATE task_run_steps
+                SET status = 'interrupted',
+                    finished_at = COALESCE(finished_at, ?1),
+                    duration_ms = COALESCE(duration_ms, ?1 - started_at)
               WHERE status = 'running'",
             params![now],
         )?;
@@ -507,7 +607,7 @@ impl Db {
                     t.what_it_does, t.expected_result, t.cron_expr,
                     t.schedule_human_zh, t.schedule_human_en, t.output_mode,
                     t.icon_type, t.enabled, t.webhook_enabled, t.webhook_token,
-                    t.last_fired_minute, t.created_at, t.updated_at,
+                    t.last_fired_minute, t.created_at, t.updated_at, t.steps_json,
                     (SELECT r.status FROM task_runs r
                       WHERE r.task_id = t.id
                       ORDER BY r.started_at DESC, r.rowid DESC LIMIT 1),
@@ -534,7 +634,7 @@ impl Db {
                         what_it_does, expected_result, cron_expr,
                         schedule_human_zh, schedule_human_en, output_mode,
                         icon_type, enabled, webhook_enabled, webhook_token,
-                        last_fired_minute, created_at, updated_at
+                        last_fired_minute, created_at, updated_at, steps_json
                    FROM tasks WHERE id = ?1",
                 params![task_id],
                 task_from_row,
@@ -564,15 +664,17 @@ impl Db {
         let what_it_does = original_document(draft, user_input);
         let expected_result = draft.expected_result.trim().to_owned();
         let task_prompt = execution_instruction(draft, &what_it_does);
+        let steps = normalize_task_steps(&draft.steps);
+        let steps_json = serde_json::to_string(&steps)?;
 
         self.conn.execute(
             "INSERT INTO tasks (
                 id, title, user_input, task_prompt, what_it_does, expected_result,
                 cron_expr, schedule_human_zh, schedule_human_en, output_mode,
                 icon_type, enabled, webhook_enabled, webhook_token,
-                last_fired_minute, created_at, updated_at
+                last_fired_minute, created_at, updated_at, steps_json
              ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, 1, ?12, NULL, ?13, ?13
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, 1, ?12, NULL, ?13, ?13, ?14
              )",
             params![
                 id,
@@ -588,6 +690,7 @@ impl Db {
                 icon_type,
                 token,
                 now,
+                steps_json,
             ],
         )?;
 
@@ -617,6 +720,8 @@ impl Db {
         let what_it_does = original_document(draft, user_input);
         let expected_result = draft.expected_result.trim().to_owned();
         let task_prompt = execution_instruction(draft, &what_it_does);
+        let steps = normalize_task_steps(&draft.steps);
+        let steps_json = serde_json::to_string(&steps)?;
 
         let changed = self.conn.execute(
             "UPDATE tasks
@@ -630,7 +735,8 @@ impl Db {
                     schedule_human_en = ?9,
                     output_mode = ?10,
                     icon_type = ?11,
-                    updated_at = ?12
+                    updated_at = ?12,
+                    steps_json = ?13
               WHERE id = ?1",
             params![
                 task_id,
@@ -645,6 +751,7 @@ impl Db {
                 output_mode,
                 icon_type,
                 now,
+                steps_json,
             ],
         )?;
         if changed == 0 {
@@ -778,6 +885,94 @@ impl Db {
         Ok(())
     }
 
+    /// Records that one step of a run started and returns the new step row.
+    pub fn begin_run_step(
+        &self,
+        run_id: &str,
+        step_index: i64,
+        title: &str,
+    ) -> Result<TaskRunStep, DbError> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM task_runs WHERE id = ?1",
+                params![run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(DbError::Invalid("no such run".to_owned()));
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let started_at = now_ms();
+        let title = title.trim();
+        self.conn.execute(
+            "INSERT INTO task_run_steps (id, run_id, step_index, title, status, started_at)
+             VALUES (?1, ?2, ?3, ?4, 'running', ?5)",
+            params![id, run_id, step_index, title, started_at],
+        )?;
+        Ok(TaskRunStep {
+            id,
+            run_id: run_id.to_owned(),
+            step_index,
+            title: title.to_owned(),
+            status: "running".to_owned(),
+            started_at,
+            finished_at: None,
+            duration_ms: None,
+            output_text: None,
+        })
+    }
+
+    /// Records how a step ended, storing its output or error text.
+    pub fn finish_run_step(
+        &self,
+        step_id: &str,
+        status: &str,
+        output_text: Option<&str>,
+    ) -> Result<(), DbError> {
+        if !matches!(status, "success" | "failed" | "interrupted") {
+            return Err(DbError::Invalid(format!(
+                "unsupported step status: {status}"
+            )));
+        }
+        let started_at: i64 = self
+            .conn
+            .query_row(
+                "SELECT started_at FROM task_run_steps WHERE id = ?1",
+                params![step_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| DbError::Invalid("no such run step".to_owned()))?;
+        let finished_at = now_ms();
+        self.conn.execute(
+            "UPDATE task_run_steps
+                SET status = ?2, finished_at = ?3, duration_ms = ?3 - ?4,
+                    output_text = ?5
+              WHERE id = ?1",
+            params![step_id, status, finished_at, started_at, output_text],
+        )?;
+        Ok(())
+    }
+
+    /// A run's steps, ordered by `step_index`.
+    pub fn list_run_steps(&self, run_id: &str) -> Result<Vec<TaskRunStep>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, run_id, step_index, title, status, started_at,
+                    finished_at, duration_ms, output_text
+               FROM task_run_steps
+              WHERE run_id = ?1
+              ORDER BY step_index ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![run_id], run_step_from_row)?;
+        let mut steps = Vec::new();
+        for row in rows {
+            steps.push(row?);
+        }
+        Ok(steps)
+    }
+
     /// A task's runs, newest first. `filter` is `all` or `failed` (which
     /// also counts `interrupted` runs); an empty `task_id` spans every task.
     pub fn list_task_runs(
@@ -840,7 +1035,7 @@ impl Db {
 
     /// One run with its full result, if it exists.
     pub fn get_run_detail(&self, run_id: &str) -> Result<Option<TaskRunDetail>, DbError> {
-        let detail = self
+        let mut detail = self
             .conn
             .query_row(
                 "SELECT r.id, r.task_id, COALESCE(t.title, ''),
@@ -864,10 +1059,14 @@ impl Db {
                         result_type: row.get(8)?,
                         summary_line: row.get(9)?,
                         result_payload: row.get(10)?,
+                        steps: Vec::new(),
                     })
                 },
             )
             .optional()?;
+        if let Some(detail) = detail.as_mut() {
+            detail.steps = self.list_run_steps(&detail.id)?;
+        }
         Ok(detail)
     }
 }
@@ -991,7 +1190,37 @@ fn migrate(conn: &Connection) -> Result<(), DbError> {
                 "ALTER TABLE tasks ADD COLUMN expected_result TEXT NOT NULL DEFAULT '';\n",
             );
         }
-        batch.push_str(&format!("PRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"));
+        batch.push_str("PRAGMA user_version = 2;\nCOMMIT;");
+        conn.execute_batch(&batch)?;
+    }
+
+    // v3 adds multi-step decomposition: a JSON steps column on tasks and a
+    // per-run step table. Existing rows read back as empty step lists.
+    if current < 3 {
+        let has_steps_json = table_has_column(conn, "tasks", "steps_json")?;
+        let mut batch = String::from("BEGIN;\n");
+        if !has_steps_json {
+            batch.push_str(
+                "ALTER TABLE tasks ADD COLUMN steps_json TEXT NOT NULL DEFAULT '[]';\n",
+            );
+        }
+        batch.push_str(
+            "CREATE TABLE IF NOT EXISTS task_run_steps (
+                id              TEXT PRIMARY KEY,
+                run_id          TEXT NOT NULL REFERENCES task_runs(id) ON DELETE CASCADE,
+                step_index      INTEGER NOT NULL,
+                title           TEXT NOT NULL,
+                status          TEXT NOT NULL,
+                started_at      INTEGER NOT NULL,
+                finished_at     INTEGER,
+                duration_ms     INTEGER,
+                output_text     TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_run_steps_run_idx
+                ON task_run_steps(run_id, step_index ASC);
+            PRAGMA user_version = 3;
+            COMMIT;",
+        );
         conn.execute_batch(&batch)?;
     }
 
@@ -1033,16 +1262,38 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
         last_status: None,
         last_run_at: None,
         next_runs: Vec::new(),
+        steps: parse_steps_json(&row.get::<_, String>(17)?),
         created_at: row.get(15)?,
         updated_at: row.get(16)?,
     })
 }
 
+fn parse_steps_json(raw: &str) -> Vec<TaskStep> {
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<TaskStep>>(raw).unwrap_or_default()
+}
+
 fn task_with_last_run_from_row(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
     let mut task = task_from_row(row)?;
-    task.last_status = row.get(17)?;
-    task.last_run_at = row.get(18)?;
+    task.last_status = row.get(18)?;
+    task.last_run_at = row.get(19)?;
     Ok(task)
+}
+
+fn run_step_from_row(row: &Row<'_>) -> rusqlite::Result<TaskRunStep> {
+    Ok(TaskRunStep {
+        id: row.get(0)?,
+        run_id: row.get(1)?,
+        step_index: row.get(2)?,
+        title: row.get(3)?,
+        status: row.get(4)?,
+        started_at: row.get(5)?,
+        finished_at: row.get(6)?,
+        duration_ms: row.get(7)?,
+        output_text: row.get(8)?,
+    })
 }
 
 fn run_from_row(row: &Row<'_>) -> rusqlite::Result<TaskRunSummary> {
@@ -1131,6 +1382,7 @@ mod tests {
             icon_type: "amber".to_owned(),
             summary_human: "获取两地油价并按标号整理".to_owned(),
             expected_result: "一张按城市与油品标号逐行对比的价格表，并附一句整体走势说明".to_owned(),
+            steps: Vec::new(),
         }
     }
 
@@ -1162,6 +1414,7 @@ mod tests {
         assert!(path.exists());
         assert!(task_exists(&db, "tasks"));
         assert!(task_exists(&db, "task_runs"));
+        assert!(task_exists(&db, "task_run_steps"));
         assert!(task_exists(&db, "settings"));
 
         let index: i64 = db
@@ -1173,6 +1426,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(index, 1);
+        let step_index: i64 = db
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_task_run_steps_run_idx'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(step_index, 1);
 
         let version: i64 = db
             .connection()
@@ -1625,6 +1887,310 @@ PRAGMA user_version = 1;
 
         // Recovering again changes nothing.
         assert_eq!(reopened.recover_interrupted_runs().unwrap(), 0);
+    }
+
+    #[test]
+    fn normalize_task_steps_drops_empty_caps_and_collapses_single_step() {
+        // Trims title and instruction, drops empty instructions, fills titles.
+        let normalized = normalize_task_steps(&[
+            TaskStep {
+                title: "  Gather  ".to_owned(),
+                instruction: "  Collect sources  ".to_owned(),
+            },
+            TaskStep {
+                title: "Dropped".to_owned(),
+                instruction: "   ".to_owned(),
+            },
+            TaskStep {
+                title: "".to_owned(),
+                instruction: "Write final report".to_owned(),
+            },
+        ]);
+        assert_eq!(
+            normalized,
+            vec![
+                TaskStep {
+                    title: "Gather".to_owned(),
+                    instruction: "Collect sources".to_owned(),
+                },
+                TaskStep {
+                    title: "Step 2".to_owned(),
+                    instruction: "Write final report".to_owned(),
+                },
+            ]
+        );
+
+        // More than four steps are capped at four, and missing titles use the
+        // effective position after dropped entries.
+        let many: Vec<TaskStep> = (0..6)
+            .map(|index| TaskStep {
+                title: String::new(),
+                instruction: format!("instruction {index}"),
+            })
+            .collect();
+        let capped = normalize_task_steps(&many);
+        assert_eq!(capped.len(), MAX_TASK_STEPS);
+        assert_eq!(capped[0].title, "Step 1");
+        assert_eq!(capped[3].title, "Step 4");
+        assert_eq!(capped[3].instruction, "instruction 3");
+
+        // A single remaining step collapses to an empty list; so do none.
+        assert!(normalize_task_steps(&[]).is_empty());
+        assert!(
+            normalize_task_steps(&[TaskStep {
+                title: "Only".to_owned(),
+                instruction: "Do one thing".to_owned(),
+            }])
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn task_steps_persist_through_create_update_and_survive_bad_json() {
+        let (_dir, db) = open_temp("task-steps");
+        let mut draft = sample_draft();
+        draft.steps = vec![
+            TaskStep {
+                title: "Discover".to_owned(),
+                instruction: "Collect trending repos".to_owned(),
+            },
+            TaskStep {
+                title: "".to_owned(),
+                instruction: "  Deep-dive the shortlist  ".to_owned(),
+            },
+        ];
+        let task = db.create_task(&draft, "查油价").unwrap();
+        assert_eq!(task.steps.len(), 2);
+        assert_eq!(task.steps[0].title, "Discover");
+        assert_eq!(task.steps[1].title, "Step 2");
+        assert_eq!(task.steps[1].instruction, "Deep-dive the shortlist");
+        assert_eq!(
+            db.get_task(&task.id).unwrap().unwrap().steps,
+            task.steps
+        );
+        assert_eq!(db.list_tasks().unwrap()[0].steps, task.steps);
+
+        // Updating replaces the stored steps; a single step collapses to [].
+        let mut single = draft.clone();
+        single.steps = vec![TaskStep {
+            title: "Only".to_owned(),
+            instruction: "Do it".to_owned(),
+        }];
+        let updated = db
+            .update_task(&task.id, &single, "查油价")
+            .unwrap()
+            .unwrap();
+        assert!(updated.steps.is_empty());
+        assert!(db.get_task(&task.id).unwrap().unwrap().steps.is_empty());
+
+        // Invalid or empty stored JSON tolerates falling back to an empty list.
+        db.connection()
+            .execute(
+                "UPDATE tasks SET steps_json = 'not json' WHERE id = ?1",
+                params![task.id],
+            )
+            .unwrap();
+        assert!(db.get_task(&task.id).unwrap().unwrap().steps.is_empty());
+        assert!(db.list_tasks().unwrap()[0].steps.is_empty());
+        db.connection()
+            .execute(
+                "UPDATE tasks SET steps_json = '' WHERE id = ?1",
+                params![task.id],
+            )
+            .unwrap();
+        assert!(db.get_task(&task.id).unwrap().unwrap().steps.is_empty());
+    }
+
+    #[test]
+    fn run_steps_are_ordered_recorded_and_recovered_as_interrupted() {
+        let dir = TempDir::new("run-steps");
+        let db_path = dir.db_path();
+        let (run_id, step_three_id) = {
+            let db = Db::open(&db_path).unwrap();
+            let task = db.create_task(&sample_draft(), "查油价").unwrap();
+            let run = db.begin_run(&task.id, "schedule").unwrap();
+
+            // Insert out of order to prove the ordering by step_index.
+            let second = db.begin_run_step(&run.id, 1, "Second").unwrap();
+            let first = db.begin_run_step(&run.id, 0, "First").unwrap();
+            db.finish_run_step(&first.id, "success", Some("## First output"))
+                .unwrap();
+            assert!(db.finish_run_step(&second.id, "bogus", None).is_err());
+            assert!(
+                db.finish_run_step("missing-step", "success", None)
+                    .is_err()
+            );
+            db.finish_run_step(&second.id, "success", Some("Second output"))
+                .unwrap();
+
+            // A third step is left running so reopening can recover it.
+            let third = db.begin_run_step(&run.id, 2, "Third").unwrap();
+
+            let listed = db.list_run_steps(&run.id).unwrap();
+            assert_eq!(listed.len(), 3);
+            assert_eq!(listed[0].step_index, 0);
+            assert_eq!(listed[0].title, "First");
+            assert_eq!(listed[0].status, "success");
+            assert_eq!(listed[0].output_text.as_deref(), Some("## First output"));
+            assert!(listed[0].finished_at.is_some());
+            assert!(listed[0].duration_ms.is_some());
+            assert_eq!(listed[1].step_index, 1);
+            assert_eq!(listed[2].step_index, 2);
+            assert_eq!(listed[2].status, "running");
+
+            let detail = db.get_run_detail(&run.id).unwrap().unwrap();
+            assert_eq!(detail.steps, listed);
+
+            // Unknown run ids are rejected.
+            assert!(db.begin_run_step("missing-run", 0, "x").is_err());
+
+            (run.id, third.id)
+        };
+
+        // Reopening recovers both the run and its still-running step.
+        let reopened = Db::open(&db_path).unwrap();
+        let detail = reopened.get_run_detail(&run_id).unwrap().unwrap();
+        assert_eq!(detail.status, "interrupted");
+        assert_eq!(detail.steps.len(), 3);
+        let recovered = &detail.steps[2];
+        assert_eq!(recovered.id, step_three_id);
+        assert_eq!(recovered.status, "interrupted");
+        assert!(recovered.finished_at.is_some());
+        assert!(recovered.duration_ms.is_some());
+        assert_eq!(detail.steps[0].status, "success");
+
+        assert_eq!(reopened.recover_interrupted_runs().unwrap(), 0);
+        assert_eq!(
+            reopened.get_run_detail(&run_id).unwrap().unwrap().steps[0].status,
+            "success"
+        );
+    }
+
+    #[test]
+    fn opening_a_v2_database_migrates_to_v3_with_empty_steps() {
+        let dir = TempDir::new("migrate-v2");
+        let path = dir.db_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        // The schema exactly as version 2 shipped it: the plan columns exist,
+        // but `steps_json` and `task_run_steps` do not.
+        let v2_schema = r#"
+CREATE TABLE tasks (
+    id                  TEXT PRIMARY KEY,
+    title               TEXT NOT NULL,
+    user_input          TEXT NOT NULL DEFAULT '',
+    task_prompt         TEXT NOT NULL DEFAULT '',
+    what_it_does        TEXT NOT NULL DEFAULT '',
+    expected_result     TEXT NOT NULL DEFAULT '',
+    cron_expr           TEXT NOT NULL,
+    schedule_human_zh   TEXT NOT NULL DEFAULT '',
+    schedule_human_en   TEXT NOT NULL DEFAULT '',
+    output_mode         TEXT NOT NULL DEFAULT 'table',
+    icon_type           TEXT NOT NULL DEFAULT 'amber',
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    webhook_enabled     INTEGER NOT NULL DEFAULT 0,
+    webhook_token       TEXT NOT NULL UNIQUE,
+    last_fired_minute   TEXT,
+    created_at          INTEGER NOT NULL,
+    updated_at          INTEGER NOT NULL
+);
+CREATE TABLE task_runs (
+    id              TEXT PRIMARY KEY,
+    task_id         TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    trigger_type    TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    started_at      INTEGER NOT NULL,
+    finished_at     INTEGER,
+    duration_ms     INTEGER,
+    result_type     TEXT,
+    result_payload  TEXT,
+    summary_line    TEXT
+);
+CREATE TABLE settings (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+);
+PRAGMA user_version = 2;
+"#;
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(v2_schema).unwrap();
+            conn.execute(
+                "INSERT INTO tasks (
+                    id, title, user_input, task_prompt, what_it_does, expected_result,
+                    cron_expr, schedule_human_zh, schedule_human_en, output_mode, icon_type,
+                    enabled, webhook_enabled, webhook_token, created_at, updated_at
+                 ) VALUES (
+                    'v2-task', '每日油价', '每天十点查油价', '查油价', '在做什么', '预期方案',
+                    '0 10 * * *', '每天 上午 10:00', 'Daily at 10:00', 'table', 'amber',
+                    1, 0, 'v2-token', 1, 1
+                 )",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO task_runs (
+                    id, task_id, trigger_type, status, started_at, result_type,
+                    result_payload, summary_line
+                 ) VALUES (
+                    'v2-run', 'v2-task', 'schedule', 'success', 5, 'table',
+                    '{}', '共 1 行数据'
+                 )",
+                [],
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).expect("the v2 database opens");
+        let version: i64 = db
+            .connection()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(task_exists(&db, "task_run_steps"));
+        assert!(table_has_column(db.connection(), "tasks", "steps_json").unwrap());
+
+        // The old task keeps its plan and reads back with empty steps.
+        let task = db.get_task("v2-task").unwrap().expect("the old task");
+        assert_eq!(task.what_it_does, "在做什么");
+        assert_eq!(task.expected_result, "预期方案");
+        assert!(task.steps.is_empty());
+        assert_eq!(db.list_tasks().unwrap()[0].steps, Vec::new());
+
+        // Old runs list and detail cleanly with no steps.
+        let detail = db.get_run_detail("v2-run").unwrap().unwrap();
+        assert_eq!(detail.task_title, "每日油价");
+        assert!(detail.steps.is_empty());
+
+        // New multi-step tasks and steps work on the migrated database.
+        let mut draft = sample_draft();
+        draft.steps = vec![
+            TaskStep {
+                title: "One".to_owned(),
+                instruction: "Do one".to_owned(),
+            },
+            TaskStep {
+                title: "Two".to_owned(),
+                instruction: "Do two".to_owned(),
+            },
+        ];
+        let created = db.create_task(&draft, "查油价").unwrap();
+        assert_eq!(created.steps.len(), 2);
+        let run = db.begin_run(&created.id, "manual").unwrap();
+        let step = db.begin_run_step(&run.id, 0, "One").unwrap();
+        db.finish_run_step(&step.id, "success", Some("ok")).unwrap();
+        assert_eq!(db.list_run_steps(&run.id).unwrap().len(), 1);
+
+        // Reopening the migrated database is a no-op.
+        let path = db.path().to_path_buf();
+        drop(db);
+        let reopened = Db::open(&path).unwrap();
+        let version: i64 = reopened
+            .connection()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(reopened.list_run_steps(&run.id).unwrap().len(), 1);
     }
 
     #[test]

@@ -34,6 +34,7 @@ import {
 } from "../state/scheduleBuilder";
 import type { ManualScheduleConfig } from "../state/scheduleBuilder";
 import { lineHeights, radii, typography } from "../theme/tokens";
+import PlanStepsPreview from "./PlanStepsPreview";
 import SchedulePicker from "./SchedulePicker";
 import type { ScheduleMode } from "./SchedulePicker";
 
@@ -74,6 +75,7 @@ function draftFromTask(task: TaskItem): TaskDraft {
     iconType: task.iconType,
     summaryHuman: originalDocument(task),
     expectedResult: (task.expectedResult ?? "").trim(),
+    steps: task.steps ?? [],
   };
 }
 
@@ -194,6 +196,7 @@ export default function EditTaskDialog() {
           ...result.draft,
           title: title().trim() || result.draft.title,
           summaryHuman: what,
+          steps: result.draft.steps ?? [],
         };
         // In manual mode the assistant still shapes the expected result and
         // metadata, but the trigger time stays exactly what the user picked.
@@ -234,6 +237,7 @@ export default function EditTaskDialog() {
       summaryHuman: what,
       expectedResult: expected,
       taskPrompt: expected.length > 0 ? expected : what,
+      steps: current.steps ?? [],
     };
     if (scheduleMode() === "manual") {
       const built = buildScheduleFromManual(manualSchedule());
@@ -346,6 +350,12 @@ export default function EditTaskDialog() {
                   : t("editExpectedEmpty")}
               </Text>
             </Scroll>
+            <If when={(plan()?.steps?.length ?? 0) >= 2}>
+              <PlanStepsPreview
+                testID="edit-plan-steps"
+                steps={plan()?.steps ?? []}
+              />
+            </If>
           </View>
 
           <If when={whatDirty()}>

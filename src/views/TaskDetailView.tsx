@@ -34,6 +34,7 @@ import { t } from "nsh/i18n";
 import * as api from "../api/chrono";
 import type { TaskRunDetail, TaskRunSummary } from "../api/chrono";
 import {
+  detailKeepRefreshTick,
   detailRefreshTick,
   palette,
   refreshTasks,
@@ -384,6 +385,29 @@ function triggerLabel(trigger: string): string {
   return t("triggerScheduled");
 }
 
+/** One recorded step's plain-language state. */
+function stepStatusLabel(status: string): string {
+  if (status === "success") return t("stepStatusDone");
+  if (status === "running") return t("stepStatusRunning");
+  if (status === "interrupted") return t("stepStatusInterrupted");
+  return t("stepStatusFailed");
+}
+
+/** A quiet glyph for a step's state. */
+function stepStatusGlyph(status: string): string {
+  if (status === "success") return "✓";
+  if (status === "running") return "•";
+  if (status === "interrupted") return "–";
+  return "✕";
+}
+
+function stepStatusTone(status: string): string {
+  if (status === "success") return palette().accentText;
+  if (status === "running") return palette().infoText;
+  if (status === "failed" || status === "interrupted") return "#D97777";
+  return palette().textTertiary;
+}
+
 function pad2(value: number): string {
   return value < 10 ? `0${value}` : String(value);
 }
@@ -396,6 +420,17 @@ function formatElapsed(ms: number): string {
   const hours = Math.floor(total / 3600);
   if (hours > 0) return `${hours}:${pad2(minutes)}:${pad2(seconds)}`;
   return `${pad2(minutes)}:${pad2(seconds)}`;
+}
+
+/** A step's own duration in plain words. */
+function formatStepDuration(ms: number): string {
+  if (ms < 1000) return t("durationInstant");
+  const total = Math.round(ms / 1000);
+  if (total < 60) return t("durationSeconds", { seconds: total });
+  return t("durationMinutes", {
+    minutes: Math.floor(total / 60),
+    seconds: total % 60,
+  });
 }
 
 /** The start of `ms`'s day, in the machine's own time zone. */
@@ -443,12 +478,18 @@ export default function TaskDetailView() {
   const historyOpen = signal(false);
 
   const activeRun = computed<TaskRunSummary | null>(() => runs()[activeIndex()] ?? null);
+  const plannedStepCount = computed(() => {
+    const id = selectedTaskId();
+    if (id === null) return 0;
+    return tasks().find((task) => task.id === id)?.steps?.length ?? 0;
+  });
 
   let runsSeq = 0;
   let detailSeq = 0;
   let loadedTaskId: string | null = null;
   let lastTaskStamp: string | null = null;
   let seenRefreshTick = detailRefreshTick();
+  let seenKeepRefreshTick = detailKeepRefreshTick();
 
   function currentId(): string {
     return selectedTaskId() ?? "";
@@ -520,6 +561,7 @@ export default function TaskDetailView() {
   // is shown.
   effect(() => {
     const refreshTick = detailRefreshTick();
+    const keepTick = detailKeepRefreshTick();
     const id = selectedTaskId();
     const allTasks = tasks();
     if (id === null) return;
@@ -527,7 +569,9 @@ export default function TaskDetailView() {
     const task = allTasks.find((entry) => entry.id === id);
     const stamp = `${task?.lastRunAt ?? ""}|${task?.lastStatus ?? ""}`;
     const wantsNewest = refreshTick !== seenRefreshTick;
+    const wantsKeepRefresh = keepTick !== seenKeepRefreshTick;
     seenRefreshTick = refreshTick;
+    seenKeepRefreshTick = keepTick;
 
     if (loadedTaskId !== id) {
       loadedTaskId = id;
@@ -546,7 +590,7 @@ export default function TaskDetailView() {
       lastTaskStamp = stamp;
       return;
     }
-    if (stamp === lastTaskStamp && !wantsNewest) return;
+    if (stamp === lastTaskStamp && !wantsNewest && !wantsKeepRefresh) return;
 
     lastTaskStamp = stamp;
     void loadRuns(id, wantsNewest ? "first" : "keep");
@@ -593,6 +637,7 @@ export default function TaskDetailView() {
           detailLoading={detailLoading()}
           runCount={runs().length}
           detail={detail()}
+          totalPlannedSteps={plannedStepCount()}
         />
       </Scroll>
     </View>
@@ -824,6 +869,7 @@ function ResultCard(props: {
   detailLoading: boolean;
   runCount: number;
   detail: TaskRunDetail | null;
+  totalPlannedSteps: number;
 }) {
   return (
     <View testID="result-card" style={resultCardStyle()}>
@@ -841,7 +887,10 @@ function ResultCard(props: {
             {(run) => (
               <View style={{ gap: 14 }}>
                 <If when={run().status === "running"}>
-                  <RunningBody startedAt={run().startedAt} />
+                  <RunningBody
+                    run={run()}
+                    totalPlannedSteps={props.totalPlannedSteps}
+                  />
                 </If>
                 <If when={run().status !== "running" && runIsIssue(run())}>
                   <RetryBody run={run()} />
@@ -896,7 +945,7 @@ function EmptyResult() {
 /** A run that is still going: the elapsed time follows the clock every
  *  second, and the timer is cleared when the body leaves the screen (a
  *  finished run replaces it) or the page closes. */
-function RunningBody(props: { startedAt: number }) {
+function RunningBody(props: { run: TaskRunDetail; totalPlannedSteps: number }) {
   const now = signal(Date.now());
 
   effect(() => {
@@ -905,13 +954,47 @@ function RunningBody(props: { startedAt: number }) {
     return () => clearInterval(timer);
   });
 
-  const elapsed = () => formatElapsed(Math.max(0, now() - props.startedAt));
+  const elapsed = () => formatElapsed(Math.max(0, now() - props.run.startedAt));
+  const steps = () => props.run.steps ?? [];
+  const activeStep = () => {
+    const list = steps();
+    return list.find((step) => step.status === "running") ?? list[list.length - 1] ?? null;
+  };
+  const activeCaption = () => {
+    const active = activeStep();
+    if (active === null) return "";
+    return t("resultRunningStep", {
+      current: active.stepIndex + 1,
+      total: Math.max(props.totalPlannedSteps, steps().length),
+      title: active.title,
+    });
+  };
 
   return (
     <View testID="result-running" style={{ gap: 4 }}>
       <Text testID="result-running-elapsed" style={runningElapsedStyle()}>
         {t("resultRunningElapsed", { elapsed: elapsed() })}
       </Text>
+      <If when={steps().length > 0}>
+        <Text testID="result-running-step" style={runningStepStyle()}>
+          {activeCaption()}
+        </Text>
+        <View testID="result-running-steps" style={runningStepsStyle()}>
+          <Each of={steps()} key="index">
+            {(step) => (
+              <View style={runningStepRowStyle()}>
+                <Text style={runningStepGlyphStyle(step().status)}>
+                  {stepStatusGlyph(step().status)}
+                </Text>
+                <Text style={runningStepTitleStyle()}>{step().title}</Text>
+                <Text style={runningStepStatusStyle(step().status)}>
+                  {stepStatusLabel(step().status)}
+                </Text>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
       <Text style={runningDescStyle()}>{t("resultRunningDesc")}</Text>
     </View>
   );
@@ -970,6 +1053,9 @@ function RetryBody(props: { run: TaskRunDetail }) {
       >
         <Text style={retryButtonTextStyle()}>{t("resultRetryOnce")}</Text>
       </Button>
+      <If when={(props.run.steps ?? []).length > 0}>
+        <RunStepsSection run={props.run} />
+      </If>
     </View>
   );
 }
@@ -996,6 +1082,88 @@ function ResultBody(props: { run: TaskRunDetail }) {
             elapsed: formatElapsed(props.run.durationMs ?? 0),
           })}
         </Text>
+      </If>
+      <If when={(props.run.steps ?? []).length > 0}>
+        <RunStepsSection run={props.run} />
+      </If>
+    </View>
+  );
+}
+
+/** A collapsible look behind a multi-step run: every stage in order, with
+ *  its quiet state, duration and written output. Collapsed until asked. */
+function RunStepsSection(props: { run: TaskRunDetail }) {
+  const expanded = signal(false);
+
+  // A different run starts tucked away again, never inheriting the last
+  // run's open panel.
+  effect(() => {
+    props.run.id;
+    untracked(() => expanded.set(false));
+  });
+
+  const steps = () => props.run.steps ?? [];
+
+  return (
+    <View testID="run-steps-section" style={runStepsSectionStyle()}>
+      <Button
+        testID="run-steps-toggle"
+        accessibilityLabel={
+          expanded()
+            ? t("runStepsHide")
+            : t("runStepsShow", { count: steps().length })
+        }
+        accessibilityState={{ expanded: expanded() }}
+        onPress={() => expanded.set(!expanded())}
+        style={runStepsToggleStyle()}
+        hoverStyle={{ backgroundColor: palette().cardHover }}
+      >
+        <Text style={runStepsToggleTextStyle()}>
+          {expanded()
+            ? t("runStepsHide")
+            : t("runStepsShow", { count: steps().length })}
+        </Text>
+      </Button>
+
+      <If when={expanded()}>
+        <View testID="run-steps-panel" style={runStepsPanelStyle()}>
+          <Each of={steps()} key="index">
+            {(step) => (
+              <View testID={`run-step-${step().stepIndex}`} style={runStepStyle()}>
+                <View style={runStepHeaderStyle()}>
+                  <Text style={runStepNumberStyle()}>
+                    {`${step().stepIndex + 1}.`}
+                  </Text>
+                  <Text style={runStepTitleStyle()}>{step().title}</Text>
+                  <Text style={runStepStatusStyle(step().status)}>
+                    {stepStatusLabel(step().status)}
+                  </Text>
+                  <If
+                    when={
+                      step().durationMs !== null && (step().durationMs ?? -1) >= 0
+                    }
+                  >
+                    <Text style={runStepDurationStyle()}>
+                      {formatStepDuration(step().durationMs ?? 0)}
+                    </Text>
+                  </If>
+                </View>
+                <If when={(step().outputText ?? "").trim().length > 0}>
+                  <View testID={`run-step-output-${step().stepIndex}`} style={runStepOutputStyle()}>
+                    <TextView
+                      markdown={withHeadingBreathing(step().outputText ?? "")}
+                      style={{ width: "100%" }}
+                      styles={markdownTextStyles()}
+                      selectable
+                      links="open"
+                      contextMenu={RESULT_CONTEXT_MENU}
+                    />
+                  </View>
+                </If>
+              </View>
+            )}
+          </Each>
+        </View>
       </If>
     </View>
   );
@@ -1434,6 +1602,158 @@ function runningElapsedStyle(): TextStyle {
     fontWeight: 550,
     fontVariant: ["tabular-nums"],
     color: palette().textPrimary,
+  };
+}
+
+/** The active stage caption while a multi-step run goes. */
+function runningStepStyle(): TextStyle {
+  return {
+    marginTop: 2,
+    fontSize: typography.body,
+    lineHeight: lineHeights.body,
+    fontWeight: 550,
+    color: palette().textPrimary,
+  };
+}
+
+function runningStepsStyle(): ViewStyle {
+  return {
+    marginTop: 2,
+    gap: 3,
+  };
+}
+
+function runningStepRowStyle(): ViewStyle {
+  return {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  };
+}
+
+function runningStepGlyphStyle(status: string): TextStyle {
+  return {
+    flexShrink: 0,
+    width: 12,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: stepStatusTone(status),
+  };
+}
+
+function runningStepTitleStyle(): TextStyle {
+  return {
+    flex: 1,
+    minWidth: 0,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().textSecondary,
+    numberOfLines: 1,
+  };
+}
+
+function runningStepStatusStyle(status: string): TextStyle {
+  return {
+    flexShrink: 0,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: stepStatusTone(status),
+  };
+}
+
+function runStepsSectionStyle(): ViewStyle {
+  return {
+    width: "100%",
+    gap: 8,
+  };
+}
+
+function runStepsToggleStyle(): ViewStyle {
+  return {
+    alignSelf: "flex-start",
+    paddingHorizontal: 0,
+    paddingVertical: 2,
+    opacity: 0.9,
+  };
+}
+
+function runStepsToggleTextStyle(): TextStyle {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontWeight: 550,
+    color: palette().textSecondary,
+  };
+}
+
+function runStepsPanelStyle(): ViewStyle {
+  return {
+    gap: 12,
+    paddingLeft: 10,
+    borderLeftWidth: 1,
+    borderLeftColor: palette().divider,
+  };
+}
+
+function runStepStyle(): ViewStyle {
+  return {
+    gap: 5,
+  };
+}
+
+function runStepHeaderStyle(): ViewStyle {
+  return {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  };
+}
+
+function runStepNumberStyle(): TextStyle {
+  return {
+    flexShrink: 0,
+    minWidth: 14,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontVariant: ["tabular-nums"],
+    color: palette().textTertiary,
+  };
+}
+
+function runStepTitleStyle(): TextStyle {
+  return {
+    flex: 1,
+    minWidth: 0,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontWeight: 550,
+    color: palette().textPrimary,
+    numberOfLines: 1,
+  };
+}
+
+function runStepStatusStyle(status: string): TextStyle {
+  return {
+    flexShrink: 0,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: stepStatusTone(status),
+  };
+}
+
+function runStepDurationStyle(): TextStyle {
+  return {
+    flexShrink: 0,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontVariant: ["tabular-nums"],
+    color: palette().textTertiary,
+  };
+}
+
+function runStepOutputStyle(): ViewStyle {
+  return {
+    paddingLeft: 20,
   };
 }
 

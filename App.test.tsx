@@ -390,6 +390,7 @@ function launch(
             lastFiredMinute: null,
             lastStatus: null,
             lastRunAt: null,
+            steps: current.steps ?? [],
             createdAt: 1765000000000,
             updatedAt: 1765000000000,
           };
@@ -413,6 +414,7 @@ function launch(
               scheduleHumanEn: current.scheduleHumanEn,
               outputMode: current.outputMode,
               iconType: current.iconType,
+              steps: current.steps ?? [],
               updatedAt: 1765000000001,
             };
             updated = next;
@@ -2494,6 +2496,234 @@ test("turning hideOnClose off makes closing the window quit the app", async () =
 
   expect(app.quit()).toBe(true);
   expect(app.window("main").state()).toBeNull();
+});
+
+test("the latest-run row puts the run time before its status", async () => {
+  const runAt = new Date(2026, 0, 5, 9, 30).getTime();
+  const now = new Date();
+  const stamp =
+    runAt !== 0 &&
+    now.getFullYear() === 2026 &&
+    now.getMonth() === 0 &&
+    now.getDate() === 5
+      ? "09:30"
+      : "01-05 09:30";
+  const app = await launch(true, [
+    sampleTask({ lastRunAt: runAt, lastStatus: "success" }),
+    sampleTask({
+      id: "task-wait",
+      title: "等待中的任务",
+      lastRunAt: null,
+      lastStatus: null,
+    }),
+  ]);
+  await app.wait(100);
+
+  const label = app.layout("id:task-latest-run-task-oil >> text:最近一次");
+  const time = app.layout(`id:task-latest-run-task-oil >> text:${stamp}`);
+  const status = app.layout("id:task-latest-run-task-oil >> text:已完成");
+  if (label === null || time === null || status === null) {
+    throw new Error("the latest-run row did not lay out its time before status");
+  }
+  expect(label.x).toBeLessThan(time.x);
+  expect(time.x).toBeLessThan(status.x);
+  expect(Math.abs(time.y - status.y)).toBeLessThanOrEqual(1);
+  expect(app.shows("id:task-latest-run-task-wait")).toBe(true);
+  expect(app.texts()).toContain("等待执行");
+});
+
+test("the create preview quietly lists auto-split steps only when there are at least two", async () => {
+  const steps = [
+    { title: "收集当日油价", instruction: "读取深圳和杭州今天的 92、95、98 号汽油价格。" },
+    { title: "对比并整理成表", instruction: "把两地价格并列成一张表，并写一句整体涨跌说明。" },
+  ];
+  const app = await launch(true, [], [], { draft: { steps } });
+  await app.wait(100);
+  await app.press("新建");
+  await app.type("id:create-input", "每天早上十点，把深圳和杭州的汽油价格整理成一张表");
+  await app.press("id:create-submit");
+  await app.waitFor("id:intent-expected-result");
+
+  expect(app.shows("id:create-plan-steps")).toBe(true);
+  expect(app.texts()).toContain("将分 2 步依次完成");
+  expect(app.texts()).toContain("收集当日油价");
+  expect(app.texts()).toContain("对比并整理成表");
+
+  // Confirming keeps the steps on the created routine and in the edit dialog.
+  await app.press("id:confirm-create");
+  await app.waitFor("id:task-list");
+  await app.press("id:task-card-task-1");
+  await app.waitFor("id:task-detail");
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-settings-sheet");
+  expect(app.shows("id:detail-plan-steps")).toBe(true);
+  expect(app.texts()).toContain("将分 2 步依次完成");
+
+  await app.press("id:detail-edit");
+  await app.waitFor("id:edit-task-dialog");
+  expect(app.shows("id:edit-plan-steps")).toBe(true);
+  expect(app.texts()).toContain("将分 2 步依次完成");
+
+  const single = await launch(true, []);
+  await single.wait(100);
+  await single.press("新建");
+  await single.type("id:create-input", "每天早上十点，把深圳和杭州的汽油价格整理成一张表");
+  await single.press("id:create-submit");
+  await single.waitFor("id:intent-expected-result");
+  expect(single.shows("id:create-plan-steps")).toBe(false);
+});
+
+test("a running multi-step run shows its active step live", async () => {
+  const base = new Date(2026, 0, 5, 9, 30).getTime();
+  const steps = [
+    {
+      id: "step-a",
+      runId: "run-live",
+      stepIndex: 0,
+      title: "收集油价",
+      status: "success",
+      startedAt: base - 12_000,
+      finishedAt: base - 6_000,
+      durationMs: 6_000,
+      outputText: "已收集到两地当日油价。",
+    },
+    {
+      id: "step-b",
+      runId: "run-live",
+      stepIndex: 1,
+      title: "整理表格",
+      status: "running",
+      startedAt: base - 5_000,
+      finishedAt: null,
+      durationMs: null,
+      outputText: null,
+    },
+  ];
+  const task = sampleTask({
+    lastStatus: "running",
+    steps: [
+      { title: "收集油价", instruction: "读取两地当日油价。" },
+      { title: "整理表格", instruction: "把价格整理成一张表。" },
+    ],
+  });
+  const running = sampleRun({
+    id: "run-live",
+    status: "running",
+    startedAt: base - 12_000,
+    finishedAt: null,
+    durationMs: null,
+    steps,
+  });
+  const app = await launch(true, [task], [running], { clock: base });
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  await app.waitUntil(() => app.texts().includes("第 2/2 步 · 整理表格"));
+
+  expect(app.shows("id:result-running")).toBe(true);
+  expect(app.shows("id:result-running-elapsed")).toBe(true);
+  expect(app.shows("id:result-running-step")).toBe(true);
+  expect(app.texts()).toContain("收集油价");
+  expect(app.texts()).toContain("整理表格");
+});
+
+test("a finished multi-step run keeps its step outputs behind a quiet toggle", async () => {
+  const steps = [
+    {
+      id: "step-a",
+      runId: "run-oil-1",
+      stepIndex: 0,
+      title: "收集油价",
+      status: "success",
+      startedAt: 1_000,
+      finishedAt: 4_000,
+      durationMs: 3_000,
+      outputText: "已收集到两地当日油价。",
+    },
+    {
+      id: "step-b",
+      runId: "run-oil-1",
+      stepIndex: 1,
+      title: "整理成表",
+      status: "success",
+      startedAt: 5_000,
+      finishedAt: 12_000,
+      durationMs: 7_000,
+      outputText: "最终整理完成。",
+    },
+  ];
+  const task = sampleTask({
+    steps: [
+      { title: "收集油价", instruction: "读取两地当日油价。" },
+      { title: "整理成表", instruction: "把价格整理成一张表。" },
+    ],
+  });
+  const app = await launch(true, [task], [sampleRun({ steps })]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  await app.waitUntil(() => app.texts().includes("7.51"));
+
+  expect(app.shows("id:run-steps-toggle")).toBe(true);
+  expect(app.shows("id:run-steps-panel")).toBe(false);
+  expect(app.texts()).toContain("查看分步过程（2 步）");
+
+  await app.press("id:run-steps-toggle");
+  await app.waitFor("id:run-steps-panel");
+  expect(app.texts()).toContain("收起分步过程");
+  expect(app.texts()).toContain("收集油价");
+  expect(app.texts()).toContain("整理成表");
+  expect(app.texts()).toContain("已收集到两地当日油价。");
+  expect(app.texts()).toContain("最终整理完成。");
+
+  await app.press("id:run-steps-toggle");
+  await app.waitUntil(() => !app.shows("id:run-steps-panel"));
+});
+
+test("a failed multi-step run offers the same step details", async () => {
+  const steps = [
+    {
+      id: "step-a",
+      runId: "run-fail-1",
+      stepIndex: 0,
+      title: "收集油价",
+      status: "success",
+      startedAt: 1_000,
+      finishedAt: 4_000,
+      durationMs: 3_000,
+      outputText: "已收集到两地当日油价。",
+    },
+    {
+      id: "step-b",
+      runId: "run-fail-1",
+      stepIndex: 1,
+      title: "整理成表",
+      status: "failed",
+      startedAt: 5_000,
+      finishedAt: 6_000,
+      durationMs: 1_000,
+      outputText: "数据来源暂时不稳定。",
+    },
+  ];
+  const task = sampleTask({
+    steps: [
+      { title: "收集油价", instruction: "读取两地当日油价。" },
+      { title: "整理成表", instruction: "把价格整理成一张表。" },
+    ],
+  });
+  const app = await launch(true, [task], [failedRun({ steps })]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  await app.waitFor("id:result-retry");
+
+  expect(app.shows("id:run-steps-toggle")).toBe(true);
+  expect(app.shows("id:run-steps-panel")).toBe(false);
+  await app.press("id:run-steps-toggle");
+  await app.waitFor("id:run-steps-panel");
+  expect(app.texts()).toContain("已收集到两地当日油价。");
+  expect(app.texts()).toContain("数据来源暂时不稳定。");
+  expect(app.texts()).toContain("未能完成");
 });
 
 
