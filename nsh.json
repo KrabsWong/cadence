@@ -1,8 +1,8 @@
 {
   "name": "Cadence",
   "id": "com.example.cadence",
-  "version": "0.0.7",
-  "build": 7,
+  "version": "0.0.8",
+  "build": 8,
   "icon": "assets/icon.png",
   "updater": {
     "github": "KrabsWong/cadence",

@@ -29,7 +29,7 @@ import {
   TableRow,
   TextView,
 } from "nsh/base";
-import type { TextViewStyles } from "nsh/base";
+import type { TextViewMenuItem, TextViewStyles } from "nsh/base";
 import { t } from "nsh/i18n";
 import * as api from "../api/chrono";
 import type { TaskRunDetail, TaskRunSummary } from "../api/chrono";
@@ -80,6 +80,14 @@ interface ReportPayload {
 
 /** How many history rows one look loads. */
 const HISTORY_LIMIT = 50;
+
+/** Right-click menu of rendered result text: copy the selection, or act on a
+ *  link under the pointer. */
+const RESULT_CONTEXT_MENU: TextViewMenuItem[] = [
+  { id: "copy" },
+  { id: "openLink" },
+  { id: "copyLink" },
+];
 
 const MONTHS_EN = [
   "Jan",
@@ -1093,6 +1101,9 @@ function ReportResultView(props: { payload: string | null }) {
                       markdown={withHeadingBreathing(section().body)}
                       style={{ width: "100%" }}
                       styles={markdownTextStyles()}
+                      selectable
+                      links="open"
+                      contextMenu={RESULT_CONTEXT_MENU}
                     />
                   </View>
                 )}
@@ -1123,6 +1134,9 @@ function MarkdownResultView(props: { payload: string | null }) {
           markdown={text()}
           style={{ width: "100%" }}
           styles={markdownTextStyles()}
+          selectable
+          links="open"
+          contextMenu={RESULT_CONTEXT_MENU}
         />
       </If>
       <If when={text().length === 0}>

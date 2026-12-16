@@ -1123,6 +1123,39 @@ test("renders a report result with headline numbers and sections", async () => {
   expect(texts).toContain("美股三大指数集体收涨，科技与半导体板块领跑。");
   expect(texts).toContain("重点标的简析");
   expect(texts).toContain("本次分析补充了最新资讯。");
+
+  // The section prose is selectable and offers Copy on a right click.
+  await app.rightClick("text:美股三大指数集体收涨，科技与半导体板块领跑。");
+  expect(app.menu()?.length).toBe(1);
+  await app.closeMenu();
+});
+
+test("opens a Markdown result with link actions and text selection menu", async () => {
+  const markdown = sampleRun({
+    id: "run-md-1",
+    resultType: "markdown",
+    resultPayload: "查看 [详情](https://example.com/report)。\n\n第二段。",
+  });
+  const app = await launch(true, [sampleTask()], [markdown]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:result-markdown");
+  await app.waitUntil(() => app.texts().includes("第二段。"));
+
+  // A right click on a link shows Copy, Open Link and Copy Link.
+  await app.rightClick("id:result-markdown >> text:详情");
+  const linkMenu = app.menu();
+  if (linkMenu === null) throw new Error("the link context menu did not open");
+  expect(linkMenu.length).toBe(3);
+  expect(linkMenu.some((item) => item.label === "Open Link")).toBe(true);
+  expect(linkMenu.some((item) => item.label === "Copy Link")).toBe(true);
+  await app.chooseMenuItem("Open Link");
+  expect(app.openedUrls()).toEqual(["https://example.com/report"]);
+
+  // Plain prose offers the Copy item too.
+  await app.rightClick("id:result-markdown >> text:第二段。");
+  expect(app.menu()?.length).toBe(1);
+  await app.closeMenu();
 });
 
 test("keeps a headline number and its delta on one line", async () => {
@@ -2462,3 +2495,5 @@ test("turning hideOnClose off makes closing the window quit the app", async () =
   expect(app.quit()).toBe(true);
   expect(app.window("main").state()).toBeNull();
 });
+
+
