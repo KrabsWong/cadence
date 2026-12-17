@@ -76,6 +76,7 @@ jobs:
           nsh package \
             --target macos \
             --arch arm64 \
+            --sign - \
             --icon assets/icon.png \
             --app-version "${{ steps.meta.outputs.version }}" \
             --build "${{ steps.meta.outputs.build }}" \
