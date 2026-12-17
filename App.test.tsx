@@ -115,6 +115,57 @@ function failedRun(overrides: Record<string, unknown> = {}): Record<string, unkn
   });
 }
 
+/** One stored notification channel, shaped as the Rust core serializes it. */
+function sampleWebhookChannel(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "channel-webhook",
+    name: "团队提醒",
+    kind: "discord_webhook",
+    enabled: true,
+    threadId: "",
+    defaultChannelId: "",
+    hasSecret: true,
+    secretPreview: "…secret",
+    createdAt: 1765000000000,
+    updatedAt: 1765000000000,
+    ...overrides,
+  };
+}
+
+function sampleBotChannel(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "channel-bot",
+    name: "机器人通知",
+    kind: "discord_bot",
+    enabled: true,
+    threadId: "",
+    defaultChannelId: "123456",
+    defaultChatId: "",
+    hasSecret: true,
+    secretPreview: "…ttoken",
+    createdAt: 1765000000000,
+    updatedAt: 1765000000000,
+    ...overrides,
+  };
+}
+
+function sampleTelegramChannel(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "channel-telegram",
+    name: "Telegram 提醒",
+    kind: "telegram_bot",
+    enabled: true,
+    threadId: "",
+    defaultChannelId: "",
+    defaultChatId: "@team_channel",
+    hasSecret: true,
+    secretPreview: "…abcdef",
+    createdAt: 1765000000000,
+    updatedAt: 1765000000000,
+    ...overrides,
+  };
+}
+
 /** A report whose headline numbers count failures of their own. */
 function alarmingReportRun(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return reportRun({
@@ -201,6 +252,10 @@ function launch(
     hideOnClose?: boolean;
     /** Keeps the plan job running until the test releases it. */
     holdIntent?: { running: () => boolean };
+    /** Notification channels the store starts with. */
+    channels?: Array<Record<string, unknown>>;
+    /** Telegram chats the detection stand-in returns. */
+    telegramChats?: Array<Record<string, unknown>>;
   } = {},
 ) {
   // The menu each launch installs replaces the last one's.
@@ -235,6 +290,65 @@ function launch(
   let storedRuns: Array<Record<string, unknown>> = [...seedRuns];
   let manualRunSeq = 0;
   let pendingIntentResult: Record<string, unknown> | null = null;
+  let storedChannels: Array<Record<string, unknown>> = [...(options.channels ?? [])];
+  let storedSecrets: Record<string, { webhookUrl: string; botToken: string }> = {};
+  let channelSeq = 0;
+  let pendingNotificationTest: Record<string, unknown> | null = null;
+  let pendingTelegramChatDetect: Record<string, unknown> | null = null;
+  const detectedTelegramChats = options.telegramChats ?? [
+    {
+      chatId: "-1001234567890",
+      title: "团队频道",
+      chatType: "channel",
+      username: "team_channel",
+    },
+    {
+      chatId: "987654321",
+      title: "Ada Lovelace",
+      chatType: "private",
+      username: "ada_l",
+    },
+  ];
+
+  function previewFromSecret(secret: string): string {
+    return secret.length === 0 ? "" : `…${secret.slice(-6)}`;
+  }
+
+  function channelFromInput(
+    id: string,
+    input: Record<string, unknown>,
+    existing: Record<string, unknown> | null,
+  ): Record<string, unknown> {
+    const config = (input.config ?? {}) as Record<string, unknown>;
+    const kind = String(input.kind ?? "discord_webhook");
+    const secret =
+      kind === "discord_webhook"
+        ? String(config.webhookUrl ?? "").trim()
+        : String(config.botToken ?? "").trim();
+    return {
+      id,
+      name: String(input.name ?? "").trim(),
+      kind,
+      enabled: input.enabled === undefined ? existing?.enabled ?? true : Boolean(input.enabled),
+      threadId:
+        config.threadId === undefined
+          ? existing?.threadId ?? ""
+          : String(config.threadId).trim(),
+      defaultChannelId:
+        config.defaultChannelId === undefined
+          ? existing?.defaultChannelId ?? ""
+          : String(config.defaultChannelId).trim(),
+      defaultChatId:
+        config.defaultChatId === undefined
+          ? existing?.defaultChatId ?? ""
+          : String(config.defaultChatId).trim(),
+      hasSecret: true,
+      secretPreview:
+        secret.length > 0 ? previewFromSecret(secret) : existing?.secretPreview ?? "",
+      createdAt: existing?.createdAt ?? 1765000000000,
+      updatedAt: 1765000000001,
+    };
+  }
 
   /** The stand-in plan the "assistant" derives from the user's document. */
   function planForDocument(input: string): Record<string, unknown> {
@@ -391,6 +505,7 @@ function launch(
             lastStatus: null,
             lastRunAt: null,
             steps: current.steps ?? [],
+            notifications: [],
             createdAt: 1765000000000,
             updatedAt: 1765000000000,
           };
@@ -493,6 +608,126 @@ function launch(
           createdTasks = createdTasks.filter((entry) => entry.id !== taskId);
           storedRuns = storedRuns.filter((run) => run.taskId !== taskId);
           return JSON.stringify({ ok: true });
+        },
+        "ChronoCore.listNotificationChannels": () =>
+          JSON.stringify({ ok: true, channels: storedChannels }),
+        "ChronoCore.getNotificationChannelSecret": (channelId: string) => {
+          const existing = storedChannels.find((entry) => entry.id === channelId);
+          if (existing === undefined) {
+            return JSON.stringify({
+              ok: false,
+              errorMessage: "通知渠道不存在或已被删除",
+            });
+          }
+          const secret = storedSecrets[channelId] ?? { webhookUrl: "", botToken: "" };
+          return JSON.stringify({
+            ok: true,
+            webhookUrl: secret.webhookUrl,
+            botToken: secret.botToken,
+          });
+        },
+        "ChronoCore.createNotificationChannel": (inputJson: string) => {
+          const input = JSON.parse(inputJson) as Record<string, unknown>;
+          const config = (input.config ?? {}) as Record<string, unknown>;
+          const kind = String(input.kind ?? "discord_webhook");
+          const secret =
+            kind === "discord_webhook"
+              ? String(config.webhookUrl ?? "").trim()
+              : String(config.botToken ?? "").trim();
+          const id = `channel-${++channelSeq}`;
+          storedSecrets[id] =
+            kind === "discord_webhook"
+              ? { webhookUrl: secret, botToken: "" }
+              : { webhookUrl: "", botToken: secret };
+          const channel = channelFromInput(id, input, null);
+          storedChannels = [...storedChannels, channel];
+          return JSON.stringify({ ok: true, channel });
+        },
+        "ChronoCore.updateNotificationChannel": (channelId: string, inputJson: string) => {
+          const input = JSON.parse(inputJson) as Record<string, unknown>;
+          const existing = storedChannels.find((entry) => entry.id === channelId) ?? null;
+          if (existing === null) {
+            return JSON.stringify({
+              ok: false,
+              channel: null,
+              errorMessage: "通知渠道不存在或已被删除",
+            });
+          }
+          const config = (input.config ?? {}) as Record<string, unknown>;
+          const kind = String(input.kind ?? "discord_webhook");
+          const previous = storedSecrets[channelId] ?? { webhookUrl: "", botToken: "" };
+          const providedWebhook =
+            kind === "discord_webhook" ? String(config.webhookUrl ?? "").trim() : "";
+          const providedToken =
+            kind !== "discord_webhook" ? String(config.botToken ?? "").trim() : "";
+          storedSecrets[channelId] = {
+            webhookUrl:
+              kind === "discord_webhook"
+                ? providedWebhook ||
+                  (existing.kind === kind ? previous.webhookUrl : "")
+                : "",
+            botToken:
+              kind !== "discord_webhook"
+                ? providedToken || (existing.kind === kind ? previous.botToken : "")
+                : "",
+          };
+          const channel = channelFromInput(channelId, input, existing);
+          storedChannels = storedChannels.map((entry) =>
+            entry.id === channelId ? channel : entry,
+          );
+          return JSON.stringify({ ok: true, channel });
+        },
+        "ChronoCore.deleteNotificationChannel": (channelId: string) => {
+          storedChannels = storedChannels.filter((entry) => entry.id !== channelId);
+          delete storedSecrets[channelId];
+          createdTasks = createdTasks.map((task) => ({
+            ...task,
+            notifications: ((task.notifications as Array<Record<string, unknown>>) ?? []).filter(
+              (binding) => binding.channelId !== channelId,
+            ),
+          }));
+          return JSON.stringify({ ok: true });
+        },
+        "ChronoCore.setTaskNotifications": (taskId: string, bindingsJson: string) => {
+          const bindings = JSON.parse(bindingsJson) as Array<Record<string, unknown>>;
+          createdTasks = createdTasks.map((task) =>
+            task.id === taskId ? { ...task, notifications: bindings } : task,
+          );
+          return JSON.stringify({ ok: true, bindings });
+        },
+        "ChronoCore.startTestNotificationChannel": (
+          _channelId: string,
+          _targetOverride: string,
+          _locale: string,
+        ) => {
+          pendingNotificationTest = { ok: true };
+          return JSON.stringify({ ok: true, jobId: "job-notification-test" });
+        },
+        "ChronoCore.pollNotificationTest": (_jobId: string) => {
+          const result = pendingNotificationTest;
+          pendingNotificationTest = null;
+          return JSON.stringify(result ? { status: "done", result } : { status: "missing" });
+        },
+        "ChronoCore.startDetectTelegramChats": (
+          token: string,
+          channelId: string,
+          _locale: string,
+        ) => {
+          if (token.trim().length === 0 && channelId.trim().length === 0) {
+            pendingTelegramChatDetect = {
+              ok: false,
+              candidates: [],
+              errorMessage: "请先填写 Telegram Bot Token。",
+            };
+          } else {
+            pendingTelegramChatDetect = { ok: true, candidates: detectedTelegramChats };
+          }
+          return JSON.stringify({ ok: true, jobId: "job-telegram-detect" });
+        },
+        "ChronoCore.pollTelegramChatDetect": (_jobId: string) => {
+          const result = pendingTelegramChatDetect;
+          pendingTelegramChatDetect = null;
+          return JSON.stringify(result ? { status: "done", result } : { status: "missing" });
         },
       },
     },
@@ -2727,3 +2962,443 @@ test("a failed multi-step run offers the same step details", async () => {
 });
 
 
+
+test("creates, validates, edits and deletes a Discord Webhook channel in Settings", async () => {
+  const app = await launch(true, [], [], { channels: [] });
+  await app.wait(100);
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  await app.scroll("id:settings-scroll", 900);
+  await app.wait(20);
+
+  expect(app.texts()).toContain("通知渠道");
+  expect(app.texts()).toContain(
+    "还没有通知渠道。添加 Discord Webhook 或 Discord Bot，任务完成后就能把结果推送出去。",
+  );
+  expect(app.shows("id:notification-empty")).toBe(true);
+
+  await app.press("id:notification-add-button");
+  await app.waitFor("id:notification-channel-dialog");
+  expect(app.texts()).toContain("添加通知渠道");
+  expect(app.texts()).toContain("频道设置 → 整合 → Webhooks");
+  expect(app.texts()).toContain("Discord Webhook");
+  expect(app.texts()).toContain("Discord Bot");
+
+  // Sensitive inputs default to masked; the eye toggles visibility and the
+  // state resets when the provider switches.
+  expect(app.accessibility("id:notification-webhook-url-input")?.description).toBe("已隐藏");
+  expect(app.accessibility("id:notification-secret-toggle")?.label).toBe("显示密钥");
+  await app.press("id:notification-secret-toggle");
+  await app.waitUntil(
+    () => app.accessibility("id:notification-webhook-url-input")?.description === "已显示",
+  );
+  expect(app.accessibility("id:notification-secret-toggle")?.label).toBe("隐藏密钥");
+  await app.press("id:notification-kind-bot");
+  await app.waitFor("id:notification-bot-token-input");
+  expect(app.accessibility("id:notification-bot-token-input")?.description).toBe("已隐藏");
+  await app.press("id:notification-kind-webhook");
+  await app.waitFor("id:notification-webhook-url-input");
+  expect(app.accessibility("id:notification-webhook-url-input")?.description).toBe("已隐藏");
+  await app.press("id:notification-secret-toggle");
+  await app.waitUntil(
+    () => app.accessibility("id:notification-webhook-url-input")?.description === "已显示",
+  );
+  await app.press("id:notification-secret-toggle");
+  await app.waitUntil(
+    () => app.accessibility("id:notification-webhook-url-input")?.description === "已隐藏",
+  );
+
+  // Validation stays inline and keeps the dialog open.
+  await app.press("id:notification-save");
+  await app.waitFor("id:notification-dialog-notice");
+  expect(app.texts()).toContain("请填写渠道名称");
+
+  await app.type("id:notification-name-input", "团队提醒");
+  await app.type("id:notification-webhook-url-input", "not-a-url");
+  await app.press("id:notification-save");
+  await app.waitUntil(() =>
+    app.texts().includes("请填写以 https://discord.com/api/webhooks/ 开头的 Webhook URL"),
+  );
+
+  await app.clear("id:notification-webhook-url-input");
+  await app.type(
+    "id:notification-webhook-url-input",
+    "https://discord.com/api/webhooks/123/supersecret",
+  );
+  await app.type("id:notification-thread-id-input", "999");
+  await app.press("id:notification-save");
+  await app.waitUntil(() => !app.shows("id:notification-channel-dialog"));
+  await app.waitUntil(() => app.texts().includes("已保存通知渠道「团队提醒」"));
+
+  expect(app.shows("id:notification-channel-channel-1")).toBe(true);
+  expect(app.texts()).toContain("团队提醒");
+  expect(app.texts()).toContain("Discord Webhook");
+  expect(app.texts()).toContain("密钥 …secret · 默认线程 999");
+
+  // Editing prefills the saved secret in masked mode; the eye reveals it.
+  await app.press("id:notification-edit-channel-1");
+  await app.waitFor("id:notification-channel-dialog");
+  expect(app.texts()).toContain("编辑通知渠道");
+  expect(app.value("id:notification-name-input")).toBe("团队提醒");
+  await app.waitUntil(
+    () =>
+      app.value("id:notification-webhook-url-input") ===
+      "https://discord.com/api/webhooks/123/supersecret",
+  );
+  expect(app.accessibility("id:notification-webhook-url-input")?.description).toBe("已隐藏");
+  expect(app.texts().join(" ")).not.toContain("已保存密钥");
+  expect(app.texts().join(" ")).not.toContain("留空即可保留");
+  await app.press("id:notification-secret-toggle");
+  await app.waitUntil(
+    () => app.accessibility("id:notification-webhook-url-input")?.description === "已显示",
+  );
+  expect(app.value("id:notification-webhook-url-input")).toBe(
+    "https://discord.com/api/webhooks/123/supersecret",
+  );
+  await app.press("id:notification-secret-toggle");
+  await app.waitUntil(
+    () => app.accessibility("id:notification-webhook-url-input")?.description === "已隐藏",
+  );
+
+  // Modifying the prefilled URL to an invalid value is caught while editing.
+  await app.clear("id:notification-webhook-url-input");
+  await app.type("id:notification-webhook-url-input", "not-a-url");
+  await app.press("id:notification-save");
+  await app.waitUntil(() =>
+    app.texts().includes("请填写以 https://discord.com/api/webhooks/ 开头的 Webhook URL"),
+  );
+  await app.clear("id:notification-webhook-url-input");
+  await app.type(
+    "id:notification-webhook-url-input",
+    "https://discord.com/api/webhooks/123/supersecret",
+  );
+
+  await app.clear("id:notification-name-input");
+  await app.type("id:notification-name-input", "团队提醒 2");
+  await app.clear("id:notification-thread-id-input");
+  await app.type("id:notification-thread-id-input", "888");
+  await app.press("id:notification-save");
+  await app.waitUntil(() => !app.shows("id:notification-channel-dialog"));
+  await app.waitUntil(() => app.texts().includes("已保存通知渠道「团队提醒 2」"));
+  expect(app.texts()).toContain("团队提醒 2");
+  expect(app.texts()).toContain("密钥 …secret · 默认线程 888");
+
+  await app.press("id:notification-test-channel-1");
+  await app.waitUntil(() => app.texts().includes("测试通知已发送，请到 Discord 查看"));
+
+  // Delete asks inline first and can be cancelled; confirming removes the row.
+  await app.press("id:notification-delete-channel-1");
+  await app.waitFor("id:notification-delete-confirm-channel-1");
+  expect(app.texts()).toContain("确定要删除「团队提醒 2」吗？");
+  await app.press("id:notification-delete-cancel-channel-1");
+  await app.waitUntil(() => !app.shows("id:notification-delete-confirm-channel-1"));
+  expect(app.texts()).toContain("团队提醒 2");
+
+  await app.press("id:notification-delete-channel-1");
+  await app.waitFor("id:notification-delete-confirm-channel-1");
+  await app.press("id:notification-delete-confirm-action-channel-1");
+  await app.waitUntil(() => app.texts().includes("已删除通知渠道「团队提醒 2」"));
+  await app.waitUntil(() => app.shows("id:notification-empty"));
+  expect(app.shows("id:notification-channel-channel-1")).toBe(false);
+});
+
+test("creates, validates, edits and deletes a Discord Bot channel in Settings", async () => {
+  const app = await launch(true, [], [], { channels: [] });
+  await app.wait(100);
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  await app.scroll("id:settings-scroll", 900);
+  await app.press("id:notification-add-button");
+  await app.waitFor("id:notification-channel-dialog");
+
+  await app.press("id:notification-kind-bot");
+  await app.waitFor("id:notification-bot-token-input");
+  expect(app.texts()).toContain("Discord 开发者后台 → Bot → Token");
+  expect(app.shows("text:选填，右键频道复制 ID")).toBe(true);
+  expect(app.accessibility("id:notification-bot-token-input")?.description).toBe("已隐藏");
+  expect(app.accessibility("id:notification-secret-toggle")?.label).toBe("显示密钥");
+  await app.press("id:notification-secret-toggle");
+  await app.waitUntil(
+    () => app.accessibility("id:notification-bot-token-input")?.description === "已显示",
+  );
+  expect(app.accessibility("id:notification-secret-toggle")?.label).toBe("隐藏密钥");
+  await app.press("id:notification-secret-toggle");
+  await app.waitUntil(
+    () => app.accessibility("id:notification-bot-token-input")?.description === "已隐藏",
+  );
+
+  await app.type("id:notification-name-input", "机器人通知");
+  await app.press("id:notification-save");
+  await app.waitUntil(() => app.texts().includes("请填写 Bot Token"));
+
+  await app.type("id:notification-bot-token-input", "supersecrettoken");
+  await app.type("id:notification-default-channel-id-input", "chan-a");
+  await app.press("id:notification-save");
+  await app.waitUntil(() => app.texts().includes("频道 ID 只能包含数字"));
+
+  await app.clear("id:notification-default-channel-id-input");
+  await app.type("id:notification-default-channel-id-input", "123456");
+  await app.press("id:notification-save");
+  await app.waitUntil(() => !app.shows("id:notification-channel-dialog"));
+  await app.waitUntil(() => app.texts().includes("已保存通知渠道「机器人通知」"));
+
+  expect(app.shows("id:notification-channel-channel-1")).toBe(true);
+  expect(app.texts()).toContain("Discord Bot");
+  expect(app.texts()).toContain("密钥 …ttoken · 默认频道 123456");
+
+  await app.press("id:notification-edit-channel-1");
+  await app.waitFor("id:notification-channel-dialog");
+  await app.waitUntil(() => app.value("id:notification-bot-token-input") === "supersecrettoken");
+  expect(app.accessibility("id:notification-bot-token-input")?.description).toBe("已隐藏");
+  expect(app.value("id:notification-default-channel-id-input")).toBe("123456");
+  expect(app.texts().join(" ")).not.toContain("已保存密钥");
+
+  await app.clear("id:notification-default-channel-id-input");
+  await app.type("id:notification-default-channel-id-input", "654321");
+  await app.press("id:notification-save");
+  await app.waitUntil(() => !app.shows("id:notification-channel-dialog"));
+  await app.waitUntil(() => app.texts().includes("已保存通知渠道「机器人通知」"));
+  expect(app.texts()).toContain("密钥 …ttoken · 默认频道 654321");
+
+  await app.press("id:notification-delete-channel-1");
+  await app.waitFor("id:notification-delete-confirm-channel-1");
+  await app.press("id:notification-delete-confirm-action-channel-1");
+  await app.waitUntil(() => app.texts().includes("已删除通知渠道「机器人通知」"));
+  await app.waitUntil(() => app.shows("id:notification-empty"));
+});
+
+test("binds notification channels and trigger rules from the task settings sheet", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()], {
+    channels: [sampleWebhookChannel(), sampleBotChannel()],
+  });
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-settings-sheet");
+  await app.scroll("id:detail-settings-scroll", 900);
+  await app.waitFor("id:task-notification-channels");
+
+  expect(app.texts()).toContain("完成后通知");
+  expect(app.texts()).toContain("团队提醒");
+  expect(app.texts()).toContain("机器人通知");
+
+  // Turning a channel on binds it and shows the trigger + target controls.
+  await app.press("id:task-notification-switch-channel-webhook");
+  await app.waitUntil(() => app.texts().includes("已更新完成通知设置"));
+  await app.waitFor("id:task-notification-trigger-channel-webhook-always");
+  expect(
+    app.accessibility("id:task-notification-trigger-channel-webhook-always")?.selected,
+  ).toBe(true);
+
+  // Trigger condition persists immediately.
+  await app.press("id:task-notification-trigger-channel-webhook-failed");
+  await app.waitUntil(
+    () =>
+      app.accessibility("id:task-notification-trigger-channel-webhook-failed")?.selected ===
+      true,
+  );
+
+  // Invalid overrides explain themselves; a numeric one saves after a beat.
+  await app.type("id:task-notification-target-channel-webhook", "abc");
+  await app.waitFor("id:task-notification-target-error-channel-webhook");
+  expect(app.texts()).toContain("ID 只能包含数字");
+
+  await app.clear("id:task-notification-target-channel-webhook");
+  await app.type("id:task-notification-target-channel-webhook", "777");
+  await app.wait(350);
+  await app.waitUntil(
+    () => app.value("id:task-notification-target-channel-webhook") === "777",
+  );
+
+  // A bot channel binds in the same sheet with its own target label.
+  await app.press("id:task-notification-switch-channel-bot");
+  await app.waitFor("id:task-notification-target-channel-bot");
+  expect(app.texts()).toContain("频道 ID（可选）");
+  await app.type("id:task-notification-target-channel-bot", "555");
+  await app.wait(350);
+
+  // Closing and reopening the sheet shows the stored bindings again.
+  await app.press("id:detail-settings-close");
+  await app.waitUntil(() => !app.shows("id:detail-settings-sheet"));
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-settings-sheet");
+  await app.scroll("id:detail-settings-scroll", 900);
+  await app.waitFor("id:task-notification-target-channel-webhook");
+  expect(app.value("id:task-notification-target-channel-webhook")).toBe("777");
+  expect(
+    app.accessibility("id:task-notification-trigger-channel-webhook-failed")?.selected,
+  ).toBe(true);
+  expect(app.value("id:task-notification-target-channel-bot")).toBe("555");
+});
+
+test("points to Settings when a task has no notification channels yet", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-settings-sheet");
+  await app.scroll("id:detail-settings-scroll", 900);
+  await app.waitFor("id:task-notifications-empty");
+  expect(app.texts()).toContain("还没有可用的通知渠道，先在设置里添加一个。");
+
+  await app.press("id:task-notifications-open-settings");
+  await app.waitFor("id:settings-view");
+  expect(app.shows("id:detail-settings-sheet")).toBe(false);
+  expect(app.texts()).toContain("通知渠道");
+});
+
+
+test("creates, validates, auto-detects, edits and deletes a Telegram Bot channel in Settings", async () => {
+  const app = await launch(true, [], [], { channels: [] });
+  await app.wait(100);
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  await app.scroll("id:settings-scroll", 900);
+  await app.press("id:notification-add-button");
+  await app.waitFor("id:notification-channel-dialog");
+
+  // The provider picker has a third Telegram segment.
+  expect(app.shows("id:notification-kind-telegram")).toBe(true);
+  await app.press("id:notification-kind-telegram");
+  await app.waitFor("id:notification-telegram-bot-token-input");
+  expect(app.texts()).toContain("私聊 @BotFather 发送 /newbot 获取");
+  expect(app.texts()).toContain("找不到会话？先给机器人发送 /start");
+  expect(app.texts().join(" ")).not.toContain(
+    "先给机器人发送 /start，或把机器人拉进群组/频道并发送一条消息",
+  );
+  expect(app.texts()).not.toContain("可以直接自动获取，也可以手动填写 @channel 或数字 ID");
+  expect(app.accessibility("id:notification-telegram-bot-token-input")?.description).toBe("已隐藏");
+  expect(app.accessibility("id:notification-secret-toggle")?.label).toBe("显示密钥");
+  await app.press("id:notification-secret-toggle");
+  await app.waitUntil(
+    () => app.accessibility("id:notification-telegram-bot-token-input")?.description === "已显示",
+  );
+  expect(app.accessibility("id:notification-secret-toggle")?.label).toBe("隐藏密钥");
+  await app.press("id:notification-secret-toggle");
+  await app.waitUntil(
+    () => app.accessibility("id:notification-telegram-bot-token-input")?.description === "已隐藏",
+  );
+
+  await app.type("id:notification-name-input", "Telegram 提醒");
+  await app.press("id:notification-save");
+  await app.waitUntil(() =>
+    app.texts().includes("请填写有效的 Telegram Bot Token（不能包含空格）"),
+  );
+
+  await app.type("id:notification-telegram-bot-token-input", "bad token");
+  await app.press("id:notification-save");
+  await app.waitUntil(() =>
+    app.texts().includes("请填写有效的 Telegram Bot Token（不能包含空格）"),
+  );
+
+  await app.clear("id:notification-telegram-bot-token-input");
+  await app.type("id:notification-telegram-bot-token-input", "123456:abcdef");
+  await app.type("id:notification-telegram-chat-id-input", "chan-a");
+  await app.press("id:notification-save");
+  await app.waitUntil(() =>
+    app.texts().includes("Chat ID 需为数字（可带负号）或以 @ 开头的用户名"),
+  );
+
+  // Auto-detect lists clickable chats; clicking one fills the Chat ID.
+  await app.clear("id:notification-telegram-chat-id-input");
+  await app.press("id:notification-detect-telegram-chats");
+  await app.waitFor("id:notification-telegram-chat-candidates");
+  expect(app.texts()).toContain("团队频道");
+  expect(app.texts()).toContain("Ada Lovelace");
+  await app.press("id:notification-telegram-chat-candidate--1001234567890");
+  expect(app.value("id:notification-telegram-chat-id-input")).toBe("-1001234567890");
+  await app.type("id:notification-telegram-thread-id-input", "42");
+  await app.press("id:notification-save");
+  await app.waitUntil(() => !app.shows("id:notification-channel-dialog"));
+  await app.waitUntil(() => app.texts().includes("已保存通知渠道「Telegram 提醒」"));
+
+  expect(app.shows("id:notification-channel-channel-1")).toBe(true);
+  expect(app.texts()).toContain("Telegram Bot");
+  expect(app.texts()).toContain("密钥 …abcdef · 会话 -1001234567890");
+
+  // Editing prefills the masked token and still auto-detects without retyping it.
+  await app.press("id:notification-edit-channel-1");
+  await app.waitFor("id:notification-channel-dialog");
+  await app.waitUntil(
+    () => app.value("id:notification-telegram-bot-token-input") === "123456:abcdef",
+  );
+  expect(app.accessibility("id:notification-telegram-bot-token-input")?.description).toBe("已隐藏");
+  expect(app.value("id:notification-telegram-chat-id-input")).toBe("-1001234567890");
+  expect(app.texts().join(" ")).not.toContain("已保存密钥");
+
+  // A whitespace token is rejected even while editing an existing channel.
+  await app.clear("id:notification-telegram-bot-token-input");
+  await app.type("id:notification-telegram-bot-token-input", "bad token");
+  await app.press("id:notification-save");
+  await app.waitUntil(() =>
+    app.texts().includes("请填写有效的 Telegram Bot Token（不能包含空格）"),
+  );
+  await app.clear("id:notification-telegram-bot-token-input");
+  await app.type("id:notification-telegram-bot-token-input", "123456:abcdef");
+
+  await app.press("id:notification-detect-telegram-chats");
+  await app.waitFor("id:notification-telegram-chat-candidates");
+  await app.press("id:notification-telegram-chat-candidate-987654321");
+  expect(app.value("id:notification-telegram-chat-id-input")).toBe("987654321");
+  await app.clear("id:notification-telegram-chat-id-input");
+  await app.type("id:notification-telegram-chat-id-input", "@my_channel");
+  await app.clear("id:notification-telegram-thread-id-input");
+  await app.press("id:notification-save");
+  await app.waitUntil(() => !app.shows("id:notification-channel-dialog"));
+  await app.waitUntil(() => app.texts().includes("已保存通知渠道「Telegram 提醒」"));
+  expect(app.texts()).toContain("密钥 …abcdef · 会话 @my_channel");
+
+  await app.press("id:notification-test-channel-1");
+  await app.waitUntil(() => app.texts().includes("测试通知已发送，请到 Telegram 查看"));
+
+  await app.press("id:notification-delete-channel-1");
+  await app.waitFor("id:notification-delete-confirm-channel-1");
+  await app.press("id:notification-delete-confirm-action-channel-1");
+  await app.waitUntil(() => app.texts().includes("已删除通知渠道「Telegram 提醒」"));
+  await app.waitUntil(() => app.shows("id:notification-empty"));
+});
+
+test("binds a Telegram Bot channel with signed numeric and @channel overrides in the task sheet", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()], {
+    channels: [sampleTelegramChannel()],
+  });
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-settings-sheet");
+  await app.scroll("id:detail-settings-scroll", 900);
+  await app.waitFor("id:task-notification-channels");
+
+  expect(app.texts()).toContain("Telegram 提醒");
+  expect(app.texts()).toContain("Telegram Bot");
+  await app.press("id:task-notification-switch-channel-telegram");
+  await app.waitFor("id:task-notification-target-channel-telegram");
+  expect(app.texts()).toContain("Chat ID（可选）");
+
+  await app.type("id:task-notification-target-channel-telegram", "bad!");
+  await app.waitFor("id:task-notification-target-error-channel-telegram");
+  expect(app.texts()).toContain(
+    "请输入数字 Chat ID（可带负号）或以 @ 开头的用户名",
+  );
+
+  await app.clear("id:task-notification-target-channel-telegram");
+  await app.type("id:task-notification-target-channel-telegram", "-1001234567890");
+  await app.wait(350);
+  await app.waitUntil(
+    () => app.value("id:task-notification-target-channel-telegram") === "-1001234567890",
+  );
+
+  await app.clear("id:task-notification-target-channel-telegram");
+  await app.type("id:task-notification-target-channel-telegram", "@team_channel");
+  await app.wait(350);
+  await app.press("id:detail-settings-close");
+  await app.waitUntil(() => !app.shows("id:detail-settings-sheet"));
+  await app.press("id:detail-more");
+  await app.waitFor("id:detail-settings-sheet");
+  await app.scroll("id:detail-settings-scroll", 900);
+  await app.waitFor("id:task-notification-target-channel-telegram");
+  expect(app.value("id:task-notification-target-channel-telegram")).toBe("@team_channel");
+});

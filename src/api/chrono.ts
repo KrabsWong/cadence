@@ -77,6 +77,51 @@ export interface TaskStep {
   instruction: string;
 }
 
+/** The notification providers Cadence can deliver through. */
+export type NotificationChannelKind = "discord_webhook" | "discord_bot" | "telegram_bot";
+
+/** When a bound task should notify. */
+export type NotificationTriggerOn = "always" | "success" | "failed";
+
+/** One task-to-channel notification binding. */
+export interface TaskNotificationBinding {
+  channelId: string;
+  triggerOn: NotificationTriggerOn;
+  targetOverride: string;
+}
+
+/** The provider config accepted when creating or updating a channel. */
+export interface NotificationChannelConfigInput {
+  webhookUrl?: string;
+  threadId?: string;
+  botToken?: string;
+  defaultChannelId?: string;
+  defaultChatId?: string;
+}
+
+/** The create/update payload for a notification channel. */
+export interface NotificationChannelInput {
+  name: string;
+  kind: NotificationChannelKind;
+  enabled?: boolean;
+  config?: NotificationChannelConfigInput;
+}
+
+/** A notification channel as the core returns it (secrets masked). */
+export interface NotificationChannel {
+  id: string;
+  name: string;
+  kind: NotificationChannelKind;
+  enabled: boolean;
+  threadId: string;
+  defaultChannelId: string;
+  defaultChatId: string;
+  hasSecret: boolean;
+  secretPreview: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 /** One recorded step execution of a task run. */
 export interface TaskRunStep {
   id: string;
@@ -128,6 +173,8 @@ export interface TaskItem {
   nextRuns?: number[];
   /** Sequential execution steps; empty for simple single-step tasks. */
   steps?: TaskStep[];
+  /** Notification channels bound to this task's finished runs. */
+  notifications?: TaskNotificationBinding[];
   createdAt: number;
   updatedAt: number;
 }
@@ -243,6 +290,51 @@ export interface WebhookUrlResult {
 export interface ActionResult {
   ok: boolean;
   errorMessage?: string;
+}
+
+export interface NotificationChannelsResult {
+  ok: boolean;
+  channels: NotificationChannel[];
+  errorMessage?: string;
+}
+
+export interface NotificationChannelResult {
+  ok: boolean;
+  channel: NotificationChannel | null;
+  errorMessage?: string;
+}
+
+export interface NotificationChannelSecretResult {
+  ok: boolean;
+  webhookUrl?: string;
+  botToken?: string;
+  errorMessage?: string;
+}
+
+export interface TaskNotificationBindingsResult {
+  ok: boolean;
+  bindings: TaskNotificationBinding[];
+  errorMessage?: string;
+}
+
+export interface NotificationTestResult {
+  ok: boolean;
+  errorMessage?: string | null;
+}
+
+/** One Telegram chat found by the setup helper through getUpdates. */
+export interface TelegramChatCandidate {
+  chatId: string;
+  title: string;
+  chatType: string;
+  username: string;
+}
+
+/** The result of auto-detecting Telegram chats for a bot token. */
+export interface TelegramChatDetectResult {
+  ok: boolean;
+  candidates: TelegramChatCandidate[];
+  errorMessage?: string | null;
 }
 
 /** What changed in the background since the last look. */
@@ -410,6 +502,152 @@ export async function refineIntent(
     }
   }
   return readJson<IntentResult>(ChronoCore.refineIntent(serialized, feedback, locale));
+}
+
+/** Every configured notification channel, with secrets masked. */
+export async function listNotificationChannels(): Promise<NotificationChannelsResult> {
+  return readJson<NotificationChannelsResult>(ChronoCore.listNotificationChannels());
+}
+
+/** The stored secret of one channel, fetched only when editing its form. */
+export async function getNotificationChannelSecret(
+  channelId: string,
+): Promise<NotificationChannelSecretResult> {
+  return readJson<NotificationChannelSecretResult>(
+    ChronoCore.getNotificationChannelSecret(channelId),
+  );
+}
+
+/** Creates a notification channel. */
+export async function createNotificationChannel(
+  input: NotificationChannelInput,
+): Promise<NotificationChannelResult> {
+  return readJson<NotificationChannelResult>(
+    ChronoCore.createNotificationChannel(JSON.stringify(input)),
+  );
+}
+
+/** Updates a notification channel in place; an empty secret keeps the stored one. */
+export async function updateNotificationChannel(
+  channelId: string,
+  input: NotificationChannelInput,
+): Promise<NotificationChannelResult> {
+  return readJson<NotificationChannelResult>(
+    ChronoCore.updateNotificationChannel(channelId, JSON.stringify(input)),
+  );
+}
+
+/** Deletes a notification channel and its task bindings. */
+export async function deleteNotificationChannel(channelId: string): Promise<ActionResult> {
+  return readJson<ActionResult>(ChronoCore.deleteNotificationChannel(channelId));
+}
+
+/** Replaces a task's notification bindings. */
+export async function setTaskNotifications(
+  taskId: string,
+  bindings: TaskNotificationBinding[],
+): Promise<TaskNotificationBindingsResult> {
+  return readJson<TaskNotificationBindingsResult>(
+    ChronoCore.setTaskNotifications(taskId, JSON.stringify(bindings)),
+  );
+}
+
+async function waitForNotificationTestJob(jobId: string): Promise<NotificationTestResult> {
+  const core = ChronoCore as unknown as {
+    pollNotificationTest?: (id: string) => string | Promise<string>;
+  };
+  if (typeof core.pollNotificationTest !== "function") {
+    return { ok: false, errorMessage: null };
+  }
+  while (true) {
+    await sleep(150);
+    const poll = await readJson<{
+      status: "running" | "done" | "missing";
+      result?: NotificationTestResult;
+    }>(core.pollNotificationTest(jobId));
+    if (poll.status === "done" && poll.result) {
+      return poll.result;
+    }
+    if (poll.status === "missing") {
+      return { ok: false, errorMessage: null };
+    }
+  }
+}
+
+/** Sends a bilingual test Embed through one channel without blocking the UI thread. */
+export async function testNotificationChannel(
+  channelId: string,
+  targetOverride: string,
+  locale: string,
+): Promise<NotificationTestResult> {
+  const core = ChronoCore as unknown as {
+    startTestNotificationChannel?: (
+      id: string,
+      target: string,
+      loc: string,
+    ) => string | Promise<string>;
+  };
+  if (typeof core.startTestNotificationChannel !== "function") {
+    return { ok: false, errorMessage: null };
+  }
+  const started = await readJson<{ ok: boolean; jobId?: string; errorMessage?: string }>(
+    core.startTestNotificationChannel(channelId, targetOverride, locale),
+  );
+  if (started.ok && started.jobId) {
+    return waitForNotificationTestJob(started.jobId);
+  }
+  return { ok: false, errorMessage: started.errorMessage ?? null };
+}
+
+async function waitForTelegramChatDetectJob(jobId: string): Promise<TelegramChatDetectResult> {
+  const core = ChronoCore as unknown as {
+    pollTelegramChatDetect?: (id: string) => string | Promise<string>;
+  };
+  if (typeof core.pollTelegramChatDetect !== "function") {
+    return { ok: false, candidates: [], errorMessage: null };
+  }
+  while (true) {
+    await sleep(150);
+    const poll = await readJson<{
+      status: "running" | "done" | "missing";
+      result?: TelegramChatDetectResult;
+    }>(core.pollTelegramChatDetect(jobId));
+    if (poll.status === "done" && poll.result) {
+      return poll.result;
+    }
+    if (poll.status === "missing") {
+      return { ok: false, candidates: [], errorMessage: null };
+    }
+  }
+}
+
+/**
+ * Auto-detects Telegram chats that have messaged the bot, without blocking
+ * the UI thread. When `botToken` is blank and `channelId` names a saved
+ * channel, the Rust core reuses that channel's stored token.
+ */
+export async function detectTelegramChats(
+  botToken: string,
+  channelId: string,
+  locale: string,
+): Promise<TelegramChatDetectResult> {
+  const core = ChronoCore as unknown as {
+    startDetectTelegramChats?: (
+      token: string,
+      channel: string,
+      loc: string,
+    ) => string | Promise<string>;
+  };
+  if (typeof core.startDetectTelegramChats !== "function") {
+    return { ok: false, candidates: [], errorMessage: null };
+  }
+  const started = await readJson<{ ok: boolean; jobId?: string; errorMessage?: string }>(
+    core.startDetectTelegramChats(botToken, channelId, locale),
+  );
+  if (started.ok && started.jobId) {
+    return waitForTelegramChatDetectJob(started.jobId);
+  }
+  return { ok: false, candidates: [], errorMessage: started.errorMessage ?? null };
 }
 
 /** Runs a task right away. */

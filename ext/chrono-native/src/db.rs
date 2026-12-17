@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The schema version written to `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// The maximum number of sequential steps a task may decompose into.
 pub const MAX_TASK_STEPS: usize = 4;
@@ -61,6 +61,130 @@ pub fn normalize_task_steps(steps: &[TaskStep]) -> Vec<TaskStep> {
     } else {
         normalized
     }
+}
+
+/// The notification channel kinds Cadence supports today.
+pub const SUPPORTED_NOTIFICATION_KINDS: &[&str] =
+    &["discord_webhook", "discord_bot", "telegram_bot"];
+
+/// Whether `kind` names a notification provider Cadence can deliver through.
+pub fn is_supported_notification_kind(kind: &str) -> bool {
+    SUPPORTED_NOTIFICATION_KINDS.contains(&kind)
+}
+
+/// One task-to-channel binding: where a run's result is sent and when.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TaskNotificationBinding {
+    /// The notification channel's id.
+    pub channel_id: String,
+    /// `always`, `success`, or `failed`.
+    pub trigger_on: String,
+    /// An optional per-task target override (a thread id for Discord
+    /// webhooks, a channel id for Discord bots).
+    pub target_override: String,
+}
+
+/// The config fields a channel create/update accepts. The same shape is
+/// nested under `config` or written at the top level of the input object.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NotificationChannelConfigInput {
+    /// Discord webhook URL (write-only; an empty value keeps the stored one).
+    pub webhook_url: Option<String>,
+    /// Optional default Discord thread id.
+    pub thread_id: Option<String>,
+    /// Discord bot token (write-only; an empty value keeps the stored one).
+    pub bot_token: Option<String>,
+    /// Optional default Discord channel id.
+    pub default_channel_id: Option<String>,
+    /// Optional default Telegram chat id (signed integer or `@username`).
+    pub default_chat_id: Option<String>,
+}
+
+/// The create/update input for a notification channel.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NotificationChannelInput {
+    /// A human-readable channel name.
+    pub name: String,
+    /// `discord_webhook`, `discord_bot`, or `telegram_bot`.
+    pub kind: String,
+    /// Whether deliveries are enabled; defaults to true on create.
+    pub enabled: Option<bool>,
+    /// The provider config, nested as the UI sends it.
+    pub config: Option<NotificationChannelConfigInput>,
+    /// The same config fields accepted flat for convenience.
+    #[serde(flatten)]
+    pub flat: NotificationChannelConfigInput,
+}
+
+impl NotificationChannelInput {
+    /// The effective config, preferring the nested `config` object.
+    pub fn effective_config(&self) -> NotificationChannelConfigInput {
+        let nested = self.config.clone().unwrap_or_default();
+        NotificationChannelConfigInput {
+            webhook_url: nested.webhook_url.or_else(|| self.flat.webhook_url.clone()),
+            thread_id: nested.thread_id.or_else(|| self.flat.thread_id.clone()),
+            bot_token: nested.bot_token.or_else(|| self.flat.bot_token.clone()),
+            default_channel_id: nested
+                .default_channel_id
+                .or_else(|| self.flat.default_channel_id.clone()),
+            default_chat_id: nested
+                .default_chat_id
+                .or_else(|| self.flat.default_chat_id.clone()),
+        }
+    }
+}
+
+/// A notification channel as the UI reads it. Raw secrets are loaded for the
+/// delivery engine but never serialized back to the UI; a masked preview and
+/// a `hasSecret` flag take their place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationChannel {
+    /// The channel's id.
+    pub id: String,
+    /// A human-readable name.
+    pub name: String,
+    /// `discord_webhook`, `discord_bot`, or `telegram_bot`.
+    pub kind: String,
+    /// Whether deliveries are enabled.
+    pub enabled: bool,
+    /// Optional default Discord thread id (webhook kind) or Telegram topic id.
+    #[serde(default)]
+    pub thread_id: String,
+    /// Optional default Discord channel id (Discord bot kind).
+    #[serde(default)]
+    pub default_channel_id: String,
+    /// Optional default Telegram chat id (Telegram bot kind).
+    #[serde(default)]
+    pub default_chat_id: String,
+    /// The raw webhook URL, kept out of serialized UI payloads.
+    #[serde(skip_serializing, default)]
+    pub webhook_url: String,
+    /// The raw bot token, kept out of serialized UI payloads.
+    #[serde(skip_serializing, default)]
+    pub bot_token: String,
+    /// Whether a secret is stored for this channel.
+    pub has_secret: bool,
+    /// A safe masked hint showing only the end of the stored secret.
+    pub secret_preview: String,
+    /// When it was created, in epoch milliseconds.
+    pub created_at: i64,
+    /// When it was last changed, in epoch milliseconds.
+    pub updated_at: i64,
+}
+
+/// The stored `config_json` shape, tolerant of missing fields.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct StoredChannelConfig {
+    webhook_url: String,
+    thread_id: String,
+    bot_token: String,
+    default_channel_id: String,
+    default_chat_id: String,
 }
 
 /// One recorded step execution of a task run.
@@ -240,6 +364,24 @@ CREATE TABLE IF NOT EXISTS settings (
     key    TEXT PRIMARY KEY,
     value  TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS notification_channels (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_notifications (
+    task_id         TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    channel_id      TEXT NOT NULL REFERENCES notification_channels(id) ON DELETE CASCADE,
+    trigger_on      TEXT NOT NULL DEFAULT 'always',
+    target_override TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (task_id, channel_id)
+);
 "#;
 
 /// The settings Cadence persists.
@@ -348,6 +490,9 @@ pub struct TaskItem {
     /// Sequential execution steps; empty for simple single-step tasks.
     #[serde(default)]
     pub steps: Vec<TaskStep>,
+    /// Notification channels bound to this task's completed runs.
+    #[serde(default)]
+    pub notifications: Vec<TaskNotificationBinding>,
     /// When it was created, in epoch milliseconds.
     pub created_at: i64,
     /// When it was last changed, in epoch milliseconds.
@@ -620,14 +765,16 @@ impl Db {
         let rows = stmt.query_map([], task_with_last_run_from_row)?;
         let mut tasks = Vec::new();
         for row in rows {
-            tasks.push(row?);
+            let mut task = row?;
+            task.notifications = self.get_task_notifications(&task.id)?;
+            tasks.push(task);
         }
         Ok(tasks)
     }
 
     /// One task, if it exists.
     pub fn get_task(&self, task_id: &str) -> Result<Option<TaskItem>, DbError> {
-        let task = self
+        let mut task = self
             .conn
             .query_row(
                 "SELECT id, title, user_input, task_prompt,
@@ -640,7 +787,351 @@ impl Db {
                 task_from_row,
             )
             .optional()?;
+        if let Some(task) = task.as_mut() {
+            task.notifications = self.get_task_notifications(&task.id)?;
+        }
         Ok(task)
+    }
+
+    // ---- notification channels -------------------------------------------
+
+    /// Every notification channel, in creation order. Secrets are loaded for
+    /// the delivery engine but omitted from the serialized reply.
+    pub fn list_notification_channels(&self) -> Result<Vec<NotificationChannel>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, kind, enabled, config_json, created_at, updated_at
+               FROM notification_channels
+              ORDER BY created_at ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map([], notification_channel_from_row)?;
+        let mut channels = Vec::new();
+        for row in rows {
+            channels.push(row?);
+        }
+        Ok(channels)
+    }
+
+    /// One notification channel, if it exists.
+    pub fn get_notification_channel(
+        &self,
+        channel_id: &str,
+    ) -> Result<Option<NotificationChannel>, DbError> {
+        let channel = self
+            .conn
+            .query_row(
+                "SELECT id, name, kind, enabled, config_json, created_at, updated_at
+                   FROM notification_channels WHERE id = ?1",
+                params![channel_id],
+                notification_channel_from_row,
+            )
+            .optional()?;
+        Ok(channel)
+    }
+
+    /// Stores a new notification channel and returns it.
+    pub fn create_notification_channel(
+        &self,
+        input: &NotificationChannelInput,
+    ) -> Result<NotificationChannel, DbError> {
+        let name = input.name.trim();
+        let kind = input.kind.trim();
+        let config = input.effective_config();
+        let webhook_url = config.webhook_url.as_deref().unwrap_or("").trim();
+        let thread_id = config.thread_id.as_deref().unwrap_or("").trim();
+        let bot_token = config.bot_token.as_deref().unwrap_or("").trim();
+        let default_channel_id = config
+            .default_channel_id
+            .as_deref()
+            .unwrap_or("")
+            .trim();
+        let default_chat_id = config.default_chat_id.as_deref().unwrap_or("").trim();
+        validate_channel_fields(
+            name,
+            kind,
+            webhook_url,
+            thread_id,
+            bot_token,
+            default_channel_id,
+            default_chat_id,
+        )?;
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = now_ms();
+        let enabled = input.enabled.unwrap_or(true);
+        let config_json = stored_config_json(
+            kind,
+            webhook_url,
+            thread_id,
+            bot_token,
+            default_channel_id,
+            default_chat_id,
+        )?;
+
+        self.conn.execute(
+            "INSERT INTO notification_channels (
+                id, name, kind, enabled, config_json, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![id, name, kind, enabled, config_json, now],
+        )?;
+
+        self.get_notification_channel(&id)?
+            .ok_or_else(|| DbError::Invalid("the channel could not be read back".to_owned()))
+    }
+
+    /// Updates a channel in place. An empty or omitted secret keeps the
+    /// stored one, so renaming or adjusting non-secret fields never requires
+    /// re-entering the secret. Returns `None` when no such channel exists.
+    pub fn update_notification_channel(
+        &self,
+        channel_id: &str,
+        input: &NotificationChannelInput,
+    ) -> Result<Option<NotificationChannel>, DbError> {
+        let Some(existing) = self.get_notification_channel(channel_id)? else {
+            return Ok(None);
+        };
+
+        let name = input.name.trim();
+        let kind = input.kind.trim();
+        if name.is_empty() {
+            return Err(DbError::Invalid(
+                "the notification channel needs a name".to_owned(),
+            ));
+        }
+        if !is_supported_notification_kind(kind) {
+            return Err(DbError::Invalid(format!(
+                "unsupported notification channel kind: {kind}"
+            )));
+        }
+        let config = input.effective_config();
+
+        let provided_webhook = config.webhook_url.as_deref().unwrap_or("").trim();
+        let webhook_url = if kind == "discord_webhook" {
+            if !provided_webhook.is_empty() {
+                provided_webhook.to_owned()
+            } else if existing.kind == "discord_webhook" {
+                existing.webhook_url.clone()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+
+        let provided_token = config.bot_token.as_deref().unwrap_or("").trim();
+        let bot_token = if kind == "discord_bot" || kind == "telegram_bot" {
+            if !provided_token.is_empty() {
+                provided_token.to_owned()
+            } else if existing.kind == kind {
+                existing.bot_token.clone()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+
+        let thread_id = match config.thread_id.as_deref().map(str::trim) {
+            Some(value) => value.to_owned(),
+            None if existing.kind == kind
+                && matches!(kind, "discord_webhook" | "telegram_bot") =>
+            {
+                existing.thread_id.clone()
+            }
+            None => String::new(),
+        };
+        let default_channel_id = if kind == "discord_bot" {
+            match config.default_channel_id.as_deref().map(str::trim) {
+                Some(value) => value.to_owned(),
+                None if existing.kind == "discord_bot" => existing.default_channel_id.clone(),
+                None => String::new(),
+            }
+        } else {
+            String::new()
+        };
+        let default_chat_id = if kind == "telegram_bot" {
+            match config.default_chat_id.as_deref().map(str::trim) {
+                Some(value) => value.to_owned(),
+                None if existing.kind == "telegram_bot" => existing.default_chat_id.clone(),
+                None => String::new(),
+            }
+        } else {
+            String::new()
+        };
+
+        validate_channel_fields(
+            name,
+            kind,
+            &webhook_url,
+            &thread_id,
+            &bot_token,
+            &default_channel_id,
+            &default_chat_id,
+        )?;
+
+        let enabled = input.enabled.unwrap_or(existing.enabled);
+        let config_json = stored_config_json(
+            kind,
+            &webhook_url,
+            &thread_id,
+            &bot_token,
+            &default_channel_id,
+            &default_chat_id,
+        )?;
+        self.conn.execute(
+            "UPDATE notification_channels
+                SET name = ?2, kind = ?3, enabled = ?4, config_json = ?5,
+                    updated_at = ?6
+              WHERE id = ?1",
+            params![channel_id, name, kind, enabled, config_json, now_ms()],
+        )?;
+        self.get_notification_channel(channel_id)
+    }
+
+    /// Deletes a channel and every task binding to it. `false` when no such
+    /// channel exists.
+    pub fn delete_notification_channel(&self, channel_id: &str) -> Result<bool, DbError> {
+        let changed = self.conn.execute(
+            "DELETE FROM notification_channels WHERE id = ?1",
+            params![channel_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Replaces a task's notification bindings and returns them.
+    pub fn set_task_notifications(
+        &self,
+        task_id: &str,
+        bindings: &[TaskNotificationBinding],
+    ) -> Result<Vec<TaskNotificationBinding>, DbError> {
+        if self
+            .conn
+            .query_row(
+                "SELECT 1 FROM tasks WHERE id = ?1",
+                params![task_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .is_none()
+        {
+            return Err(DbError::Invalid("no such task".to_owned()));
+        }
+
+        let mut normalized: Vec<TaskNotificationBinding> = Vec::new();
+        for binding in bindings {
+            let channel_id = binding.channel_id.trim();
+            if channel_id.is_empty() {
+                return Err(DbError::Invalid("channel id must not be empty".to_owned()));
+            }
+            let channel_kind = self
+                .conn
+                .query_row(
+                    "SELECT kind FROM notification_channels WHERE id = ?1",
+                    params![channel_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            let Some(channel_kind) = channel_kind else {
+                return Err(DbError::Invalid(format!(
+                    "no such notification channel: {channel_id}"
+                )));
+            };
+            let trigger_on = binding.trigger_on.trim();
+            if !matches!(trigger_on, "always" | "success" | "failed") {
+                return Err(DbError::Invalid(format!(
+                    "unsupported notification trigger: {trigger_on}"
+                )));
+            }
+            let target_override = binding.target_override.trim();
+            if !target_override.is_empty() {
+                match channel_kind.as_str() {
+                    "telegram_bot" => {
+                        if !is_valid_telegram_chat_id(target_override) {
+                            return Err(DbError::Invalid(
+                                "Telegram target override must be a numeric chat ID or an @username"
+                                    .to_owned(),
+                            ));
+                        }
+                    }
+                    _ => {
+                        if !is_ascii_digits(target_override) {
+                            return Err(DbError::Invalid(
+                                "target override must contain digits only".to_owned(),
+                            ));
+                        }
+                    }
+                }
+            }
+            let next = TaskNotificationBinding {
+                channel_id: channel_id.to_owned(),
+                trigger_on: trigger_on.to_owned(),
+                target_override: target_override.to_owned(),
+            };
+            if let Some(existing) = normalized
+                .iter_mut()
+                .find(|item| item.channel_id == next.channel_id)
+            {
+                *existing = next;
+            } else {
+                normalized.push(next);
+            }
+        }
+
+        self.conn.execute_batch("BEGIN;")?;
+        let write = || -> Result<(), DbError> {
+            self.conn.execute(
+                "DELETE FROM task_notifications WHERE task_id = ?1",
+                params![task_id],
+            )?;
+            for binding in &normalized {
+                self.conn.execute(
+                    "INSERT INTO task_notifications (
+                        task_id, channel_id, trigger_on, target_override
+                     ) VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        task_id,
+                        binding.channel_id,
+                        binding.trigger_on,
+                        binding.target_override
+                    ],
+                )?;
+            }
+            Ok(())
+        };
+        match write() {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT;")?;
+                Ok(normalized)
+            }
+            Err(error) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(error)
+            }
+        }
+    }
+
+    /// A task's notification bindings, in the order they were saved.
+    pub fn get_task_notifications(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<TaskNotificationBinding>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT channel_id, trigger_on, target_override
+               FROM task_notifications
+              WHERE task_id = ?1
+              ORDER BY rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![task_id], |row| {
+            Ok(TaskNotificationBinding {
+                channel_id: row.get(0)?,
+                trigger_on: row.get(1)?,
+                target_override: row.get(2)?,
+            })
+        })?;
+        let mut bindings = Vec::new();
+        for row in rows {
+            bindings.push(row?);
+        }
+        Ok(bindings)
     }
 
     /// Stores a confirmed draft as a task and returns it.
@@ -1159,6 +1650,214 @@ fn new_webhook_token() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
+fn is_ascii_digits(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Whether `value` is a Telegram chat id Cadence accepts: a signed integer
+/// (optional leading `-` followed by digits) or a public `@username` of 3–64
+/// ASCII alphanumeric/underscore characters.
+pub fn is_valid_telegram_chat_id(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return false;
+    }
+    if let Some(rest) = value.strip_prefix('-') {
+        return !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit());
+    }
+    if let Some(rest) = value.strip_prefix('@') {
+        return (3..=64).contains(&rest.len())
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+    }
+    value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Whether `url` is a Discord webhook URL Cadence accepts. Unit tests may
+/// point at a loopback mock server over plain HTTP.
+pub fn is_valid_discord_webhook_url(url: &str) -> bool {
+    const DISCORD_PREFIXES: &[&str] = &[
+        "https://discord.com/api/webhooks/",
+        "https://discordapp.com/api/webhooks/",
+        "https://ptb.discord.com/api/webhooks/",
+        "https://canary.discord.com/api/webhooks/",
+    ];
+    if DISCORD_PREFIXES
+        .iter()
+        .any(|prefix| url.starts_with(prefix))
+    {
+        return true;
+    }
+    #[cfg(test)]
+    {
+        if url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost") {
+            return true;
+        }
+    }
+    false
+}
+
+fn validate_channel_fields(
+    name: &str,
+    kind: &str,
+    webhook_url: &str,
+    thread_id: &str,
+    bot_token: &str,
+    default_channel_id: &str,
+    default_chat_id: &str,
+) -> Result<(), DbError> {
+    if name.trim().is_empty() {
+        return Err(DbError::Invalid(
+            "the notification channel needs a name".to_owned(),
+        ));
+    }
+    if !is_supported_notification_kind(kind) {
+        return Err(DbError::Invalid(format!(
+            "unsupported notification channel kind: {kind}"
+        )));
+    }
+    match kind {
+        "discord_webhook" => {
+            if webhook_url.trim().is_empty() {
+                return Err(DbError::Invalid(
+                    "the Discord webhook URL must not be empty".to_owned(),
+                ));
+            }
+            if !is_valid_discord_webhook_url(webhook_url.trim()) {
+                return Err(DbError::Invalid(
+                    "the Discord webhook URL is not a recognised Discord webhook address".to_owned(),
+                ));
+            }
+            if !thread_id.is_empty() && !is_ascii_digits(thread_id) {
+                return Err(DbError::Invalid(
+                    "threadId must contain digits only".to_owned(),
+                ));
+            }
+        }
+        "discord_bot" => {
+            if bot_token.trim().is_empty() {
+                return Err(DbError::Invalid(
+                    "the Discord bot token must not be empty".to_owned(),
+                ));
+            }
+            if !default_channel_id.is_empty() && !is_ascii_digits(default_channel_id) {
+                return Err(DbError::Invalid(
+                    "defaultChannelId must contain digits only".to_owned(),
+                ));
+            }
+        }
+        "telegram_bot" => {
+            if bot_token.trim().is_empty() {
+                return Err(DbError::Invalid(
+                    "the Telegram bot token must not be empty".to_owned(),
+                ));
+            }
+            if bot_token.chars().any(char::is_whitespace) {
+                return Err(DbError::Invalid(
+                    "the Telegram bot token must not contain whitespace".to_owned(),
+                ));
+            }
+            if !default_chat_id.is_empty() && !is_valid_telegram_chat_id(default_chat_id) {
+                return Err(DbError::Invalid(
+                    "defaultChatId must be a numeric chat ID or an @username".to_owned(),
+                ));
+            }
+            if !thread_id.is_empty() && !is_ascii_digits(thread_id) {
+                return Err(DbError::Invalid(
+                    "threadId must contain digits only".to_owned(),
+                ));
+            }
+        }
+        _ => unreachable!("the kind was validated above"),
+    }
+    Ok(())
+}
+
+fn stored_config_json(
+    kind: &str,
+    webhook_url: &str,
+    thread_id: &str,
+    bot_token: &str,
+    default_channel_id: &str,
+    default_chat_id: &str,
+) -> Result<String, DbError> {
+    let value = match kind {
+        "discord_webhook" => serde_json::json!({
+            "webhookUrl": webhook_url,
+            "threadId": thread_id,
+        }),
+        "discord_bot" => serde_json::json!({
+            "botToken": bot_token,
+            "defaultChannelId": default_channel_id,
+        }),
+        "telegram_bot" => serde_json::json!({
+            "botToken": bot_token,
+            "defaultChatId": default_chat_id,
+            "threadId": thread_id,
+        }),
+        other => {
+            return Err(DbError::Invalid(format!(
+                "unsupported notification channel kind: {other}"
+            )));
+        }
+    };
+    Ok(serde_json::to_string(&value)?)
+}
+
+fn parse_stored_config(raw: &str) -> StoredChannelConfig {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+/// Keeps only the last six characters of a secret, never splitting UTF-8.
+fn mask_secret(secret: &str) -> String {
+    if secret.is_empty() {
+        return String::new();
+    }
+    let tail: String = secret
+        .chars()
+        .rev()
+        .take(6)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("…{tail}")
+}
+
+fn notification_channel_from_row(row: &Row<'_>) -> rusqlite::Result<NotificationChannel> {
+    let id: String = row.get(0)?;
+    let name: String = row.get(1)?;
+    let kind: String = row.get(2)?;
+    let enabled: bool = row.get::<_, i64>(3)? != 0;
+    let config_json: String = row.get(4)?;
+    let created_at: i64 = row.get(5)?;
+    let updated_at: i64 = row.get(6)?;
+    let config = parse_stored_config(&config_json);
+    let secret = if kind == "discord_webhook" {
+        config.webhook_url.as_str()
+    } else {
+        config.bot_token.as_str()
+    };
+    let has_secret = !secret.is_empty();
+    let secret_preview = mask_secret(secret);
+    Ok(NotificationChannel {
+        id,
+        name,
+        kind,
+        enabled,
+        thread_id: config.thread_id,
+        default_channel_id: config.default_channel_id,
+        default_chat_id: config.default_chat_id,
+        webhook_url: config.webhook_url,
+        bot_token: config.bot_token,
+        has_secret,
+        secret_preview,
+        created_at,
+        updated_at,
+    })
+}
+
 fn migrate(conn: &Connection) -> Result<(), DbError> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if current >= SCHEMA_VERSION {
@@ -1224,6 +1923,32 @@ fn migrate(conn: &Connection) -> Result<(), DbError> {
         conn.execute_batch(&batch)?;
     }
 
+    // v4 adds completion notification channels and per-task bindings.
+    // Existing rows are untouched; the new tables start empty.
+    if current < 4 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE IF NOT EXISTS notification_channels (
+                 id          TEXT PRIMARY KEY,
+                 name        TEXT NOT NULL,
+                 kind        TEXT NOT NULL,
+                 enabled     INTEGER NOT NULL DEFAULT 1,
+                 config_json TEXT NOT NULL DEFAULT '{}',
+                 created_at  INTEGER NOT NULL,
+                 updated_at  INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS task_notifications (
+                 task_id         TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                 channel_id      TEXT NOT NULL REFERENCES notification_channels(id) ON DELETE CASCADE,
+                 trigger_on      TEXT NOT NULL DEFAULT 'always',
+                 target_override TEXT NOT NULL DEFAULT '',
+                 PRIMARY KEY (task_id, channel_id)
+             );
+             PRAGMA user_version = 4;
+             COMMIT;",
+        )?;
+    }
+
     Ok(())
 }
 
@@ -1263,6 +1988,7 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
         last_run_at: None,
         next_runs: Vec::new(),
         steps: parse_steps_json(&row.get::<_, String>(17)?),
+        notifications: Vec::new(),
         created_at: row.get(15)?,
         updated_at: row.get(16)?,
     })
@@ -2199,5 +2925,510 @@ PRAGMA user_version = 2;
             webhook_url(19820, "abc123"),
             "http://127.0.0.1:19820/trigger/abc123"
         );
+    }
+
+    fn webhook_input(url: &str) -> NotificationChannelInput {
+        NotificationChannelInput {
+            name: "Team alerts".to_owned(),
+            kind: "discord_webhook".to_owned(),
+            enabled: Some(true),
+            config: Some(NotificationChannelConfigInput {
+                webhook_url: Some(url.to_owned()),
+                thread_id: Some("".to_owned()),
+                ..NotificationChannelConfigInput::default()
+            }),
+            flat: NotificationChannelConfigInput::default(),
+        }
+    }
+
+    fn bot_input(token: &str) -> NotificationChannelInput {
+        NotificationChannelInput {
+            name: "Bot DM".to_owned(),
+            kind: "discord_bot".to_owned(),
+            enabled: Some(true),
+            config: Some(NotificationChannelConfigInput {
+                bot_token: Some(token.to_owned()),
+                default_channel_id: Some("123456".to_owned()),
+                ..NotificationChannelConfigInput::default()
+            }),
+            flat: NotificationChannelConfigInput::default(),
+        }
+    }
+
+    #[test]
+    fn notification_channels_crud_validation_and_secret_masking() {
+        let (_dir, db) = open_temp("channels");
+        let webhook_url = "http://127.0.0.1:9000/api/webhooks/123/secret-tail";
+        let channel = db
+            .create_notification_channel(&webhook_input(webhook_url))
+            .unwrap();
+        assert_eq!(channel.name, "Team alerts");
+        assert_eq!(channel.kind, "discord_webhook");
+        assert!(channel.enabled);
+        assert!(channel.has_secret);
+        assert_eq!(channel.secret_preview, "…t-tail");
+        assert_eq!(channel.webhook_url, webhook_url);
+
+        // The serialized channel never leaks the raw webhook URL.
+        let json = serde_json::to_string(&channel).unwrap();
+        assert!(json.contains("\"hasSecret\":true"));
+        assert!(json.contains("\"secretPreview\":\"…t-tail\""));
+        assert!(!json.contains("secret-tail"));
+        assert!(!json.contains("webhookUrl"));
+        assert!(!json.contains("webhook_url"));
+
+        let listed = db.list_notification_channels().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, channel.id);
+        assert_eq!(
+            db.get_notification_channel(&channel.id).unwrap().unwrap().id,
+            channel.id
+        );
+        assert!(db.get_notification_channel("missing").unwrap().is_none());
+
+        // Empty secret on update preserves the stored one while name/thread change.
+        let update = NotificationChannelInput {
+            name: "Renamed".to_owned(),
+            kind: "discord_webhook".to_owned(),
+            enabled: Some(false),
+            config: Some(NotificationChannelConfigInput {
+                webhook_url: Some("".to_owned()),
+                thread_id: Some("777".to_owned()),
+                ..NotificationChannelConfigInput::default()
+            }),
+            flat: NotificationChannelConfigInput::default(),
+        };
+        let updated = db
+            .update_notification_channel(&channel.id, &update)
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.name, "Renamed");
+        assert!(!updated.enabled);
+        assert_eq!(updated.thread_id, "777");
+        assert_eq!(updated.webhook_url, webhook_url);
+        assert_eq!(updated.secret_preview, "…t-tail");
+
+        // Omitting non-secret config fields preserves them too.
+        let rename_only = NotificationChannelInput {
+            name: "Renamed again".to_owned(),
+            kind: "discord_webhook".to_owned(),
+            ..NotificationChannelInput::default()
+        };
+        let renamed = db
+            .update_notification_channel(&channel.id, &rename_only)
+            .unwrap()
+            .unwrap();
+        assert!(!renamed.enabled);
+        assert_eq!(renamed.thread_id, "777");
+        assert_eq!(renamed.webhook_url, webhook_url);
+
+        // Bot channel stores its token, masks it, and preserves it on rename.
+        let bot = db.create_notification_channel(&bot_input("supersecrettoken")).unwrap();
+        assert_eq!(bot.secret_preview, "…ttoken");
+        assert_eq!(bot.default_channel_id, "123456");
+        assert!(serde_json::to_string(&bot).unwrap().contains("\"kind\":\"discord_bot\""));
+        let bot_update = NotificationChannelInput {
+            name: "Bot renamed".to_owned(),
+            kind: "discord_bot".to_owned(),
+            config: Some(NotificationChannelConfigInput {
+                bot_token: Some("".to_owned()),
+                default_channel_id: Some("999".to_owned()),
+                ..NotificationChannelConfigInput::default()
+            }),
+            ..NotificationChannelInput::default()
+        };
+        let bot_updated = db
+            .update_notification_channel(&bot.id, &bot_update)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bot_updated.bot_token, "supersecrettoken");
+        assert_eq!(bot_updated.default_channel_id, "999");
+        assert_eq!(bot_updated.secret_preview, "…ttoken");
+
+        // Invalid inputs are refused.
+        let mut bad = webhook_input("https://example.com/api/webhooks/1/x");
+        bad.name = "   ".to_owned();
+        assert!(db.create_notification_channel(&bad).is_err());
+        assert!(db.create_notification_channel(&webhook_input("https://example.com/not-discord")).is_err());
+        assert!(db.create_notification_channel(&webhook_input("")).is_err());
+        let mut bad_thread = webhook_input(webhook_url);
+        bad_thread.config.as_mut().unwrap().thread_id = Some("12a".to_owned());
+        assert!(db.create_notification_channel(&bad_thread).is_err());
+        let mut bad_kind = webhook_input(webhook_url);
+        bad_kind.kind = "telegram_bot".to_owned();
+        assert!(db.create_notification_channel(&bad_kind).is_err());
+        assert!(db.create_notification_channel(&bot_input("")).is_err());
+        let mut bad_channel_id = bot_input("token");
+        bad_channel_id.config.as_mut().unwrap().default_channel_id = Some("chan".to_owned());
+        assert!(db.create_notification_channel(&bad_channel_id).is_err());
+        // Switching kind without supplying a new secret fails validation.
+        let switch_kind = NotificationChannelInput {
+            name: "Switch".to_owned(),
+            kind: "discord_bot".to_owned(),
+            ..NotificationChannelInput::default()
+        };
+        assert!(db.update_notification_channel(&channel.id, &switch_kind).is_err());
+        assert!(db.update_notification_channel("missing", &rename_only).unwrap().is_none());
+
+        assert!(db.delete_notification_channel(&channel.id).unwrap());
+        assert!(!db.delete_notification_channel(&channel.id).unwrap());
+        assert_eq!(db.list_notification_channels().unwrap().len(), 1);
+
+        // Real Discord webhook URLs are accepted.
+        for url in [
+            "https://discord.com/api/webhooks/1/a",
+            "https://discordapp.com/api/webhooks/1/a",
+            "https://ptb.discord.com/api/webhooks/1/a",
+            "https://canary.discord.com/api/webhooks/1/a",
+        ] {
+            db.create_notification_channel(&webhook_input(url)).unwrap();
+        }
+    }
+
+    #[test]
+    fn notification_channel_input_accepts_nested_and_flat_json() {
+        let nested: NotificationChannelInput = serde_json::from_str(
+            r#"{"name":"Alerts","kind":"discord_webhook","enabled":false,
+                "config":{"webhookUrl":"https://discord.com/api/webhooks/1/a","threadId":"42"}}"#,
+        )
+        .unwrap();
+        assert_eq!(nested.name, "Alerts");
+        assert!(!nested.enabled.unwrap());
+        let config = nested.effective_config();
+        assert_eq!(
+            config.webhook_url.as_deref(),
+            Some("https://discord.com/api/webhooks/1/a")
+        );
+        assert_eq!(config.thread_id.as_deref(), Some("42"));
+
+        let flat: NotificationChannelInput = serde_json::from_str(
+            r#"{"name":"Bot","kind":"discord_bot",
+                "botToken":"secret","defaultChannelId":"123"}"#,
+        )
+        .unwrap();
+        let config = flat.effective_config();
+        assert_eq!(config.bot_token.as_deref(), Some("secret"));
+        assert_eq!(config.default_channel_id.as_deref(), Some("123"));
+        assert_eq!(flat.enabled, None);
+    }
+
+    #[test]
+    fn task_notifications_bind_validate_and_cascade() {
+        let (_dir, db) = open_temp("task-notifications");
+        let task = db.create_task(&sample_draft(), "查油价").unwrap();
+        let other = db
+            .create_task(
+                &TaskDraft {
+                    title: "另一个任务".to_owned(),
+                    ..sample_draft()
+                },
+                "查油价",
+            )
+            .unwrap();
+        let webhook = db
+            .create_notification_channel(&webhook_input(
+                "http://127.0.0.1:9000/api/webhooks/1/secret",
+            ))
+            .unwrap();
+        let bot = db.create_notification_channel(&bot_input("bot-token")).unwrap();
+
+        assert!(task.notifications.is_empty());
+        let bindings = vec![
+            TaskNotificationBinding {
+                channel_id: webhook.id.clone(),
+                trigger_on: "always".to_owned(),
+                target_override: "".to_owned(),
+            },
+            TaskNotificationBinding {
+                channel_id: bot.id.clone(),
+                trigger_on: "failed".to_owned(),
+                target_override: "777".to_owned(),
+            },
+        ];
+        let saved = db.set_task_notifications(&task.id, &bindings).unwrap();
+        assert_eq!(saved, bindings);
+        assert_eq!(db.get_task_notifications(&task.id).unwrap(), bindings);
+        assert_eq!(db.get_task(&task.id).unwrap().unwrap().notifications, bindings);
+        assert_eq!(db.list_tasks().unwrap().iter().find(|t| t.id == task.id).unwrap().notifications, bindings);
+        assert!(db.get_task(&other.id).unwrap().unwrap().notifications.is_empty());
+
+        // Validation rejects unknown channels, bad triggers, bad overrides, missing tasks.
+        assert!(db.set_task_notifications("missing-task", &[]).is_err());
+        assert!(
+            db.set_task_notifications(
+                &task.id,
+                &[TaskNotificationBinding {
+                    channel_id: "missing-channel".to_owned(),
+                    trigger_on: "always".to_owned(),
+                    target_override: "".to_owned(),
+                }]
+            )
+            .is_err()
+        );
+        for trigger in ["", "sometimes"] {
+            assert!(
+                db.set_task_notifications(
+                    &task.id,
+                    &[TaskNotificationBinding {
+                        channel_id: bot.id.clone(),
+                        trigger_on: trigger.to_owned(),
+                        target_override: "".to_owned(),
+                    }]
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            db.set_task_notifications(
+                &task.id,
+                &[TaskNotificationBinding {
+                    channel_id: bot.id.clone(),
+                    trigger_on: "success".to_owned(),
+                    target_override: "chan-a".to_owned(),
+                }]
+            )
+            .is_err()
+        );
+
+        // Duplicate channel ids collapse to the last one.
+        let deduped = db
+            .set_task_notifications(
+                &task.id,
+                &[
+                    TaskNotificationBinding {
+                        channel_id: bot.id.clone(),
+                        trigger_on: "always".to_owned(),
+                        target_override: "".to_owned(),
+                    },
+                    TaskNotificationBinding {
+                        channel_id: bot.id.clone(),
+                        trigger_on: "success".to_owned(),
+                        target_override: "888".to_owned(),
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].trigger_on, "success");
+        assert_eq!(deduped[0].target_override, "888");
+
+        // Deleting a channel cascades to its bindings.
+        db.set_task_notifications(&task.id, &bindings).unwrap();
+        assert!(db.delete_notification_channel(&bot.id).unwrap());
+        let remaining = db.get_task_notifications(&task.id).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].channel_id, webhook.id);
+
+        // Deleting the task cascades to the remaining binding.
+        assert!(db.delete_task(&task.id).unwrap());
+        assert!(db.get_task_notifications(&task.id).unwrap().is_empty());
+        let count: i64 = db
+            .connection()
+            .query_row("SELECT COUNT(*) FROM task_notifications", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn opening_a_v3_database_adds_notification_tables_without_losing_tasks() {
+        let dir = TempDir::new("migrate-v3");
+        let path = dir.db_path();
+        let task_id = {
+            let db = Db::open(&path).unwrap();
+            let task = db.create_task(&sample_draft(), "查油价").unwrap();
+            // Roll the schema back to v3 by dropping the v4 tables.
+            db.connection()
+                .execute_batch(
+                    "DROP TABLE task_notifications;
+                     DROP TABLE notification_channels;
+                     PRAGMA user_version = 3;",
+                )
+                .unwrap();
+            task.id
+        };
+
+        let db = Db::open(&path).unwrap();
+        let version: i64 = db
+            .connection()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(task_exists(&db, "notification_channels"));
+        assert!(task_exists(&db, "task_notifications"));
+        let task = db.get_task(&task_id).unwrap().expect("old task kept");
+        assert!(task.notifications.is_empty());
+        assert!(db.list_notification_channels().unwrap().is_empty());
+        db.create_notification_channel(&webhook_input(
+            "http://127.0.0.1:9000/api/webhooks/1/secret",
+        ))
+        .unwrap();
+    }
+
+    fn telegram_input(token: &str, chat_id: &str) -> NotificationChannelInput {
+        NotificationChannelInput {
+            name: "Telegram Alerts".to_owned(),
+            kind: "telegram_bot".to_owned(),
+            enabled: Some(true),
+            config: Some(NotificationChannelConfigInput {
+                bot_token: Some(token.to_owned()),
+                default_chat_id: Some(chat_id.to_owned()),
+                thread_id: Some("".to_owned()),
+                ..NotificationChannelConfigInput::default()
+            }),
+            flat: NotificationChannelConfigInput::default(),
+        }
+    }
+
+    #[test]
+    fn telegram_bot_channels_crud_validation_and_secret_masking() {
+        let (_dir, db) = open_temp("telegram-channels");
+        let token = "123456:ABC-DEF_ghijklmnop";
+        let channel = db
+            .create_notification_channel(&telegram_input(token, "-1001234567890"))
+            .unwrap();
+        assert_eq!(channel.kind, "telegram_bot");
+        assert_eq!(channel.default_chat_id, "-1001234567890");
+        assert_eq!(channel.default_channel_id, "");
+        assert!(channel.has_secret);
+        assert_eq!(channel.secret_preview, "…klmnop");
+        assert!(channel.enabled);
+        let json = serde_json::to_string(&channel).unwrap();
+        assert!(json.contains("\"kind\":\"telegram_bot\""));
+        assert!(json.contains("\"defaultChatId\":\"-1001234567890\""));
+        assert!(!json.contains("ABC-DEF_ghijklmnop"));
+        assert!(!json.contains("\"botToken\""));
+
+        // Empty secret on update preserves the stored token while chat/topic change.
+        let update = NotificationChannelInput {
+            name: "Telegram Renamed".to_owned(),
+            kind: "telegram_bot".to_owned(),
+            enabled: Some(false),
+            config: Some(NotificationChannelConfigInput {
+                bot_token: Some("".to_owned()),
+                default_chat_id: Some("@my_channel".to_owned()),
+                thread_id: Some("42".to_owned()),
+                ..NotificationChannelConfigInput::default()
+            }),
+            flat: NotificationChannelConfigInput::default(),
+        };
+        let updated = db
+            .update_notification_channel(&channel.id, &update)
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.name, "Telegram Renamed");
+        assert!(!updated.enabled);
+        assert_eq!(updated.default_chat_id, "@my_channel");
+        assert_eq!(updated.thread_id, "42");
+        assert_eq!(updated.bot_token, token);
+        assert_eq!(updated.secret_preview, "…klmnop");
+
+        // Omitting config fields preserves the non-secret fields too.
+        let rename_only = NotificationChannelInput {
+            name: "Telegram again".to_owned(),
+            kind: "telegram_bot".to_owned(),
+            ..NotificationChannelInput::default()
+        };
+        let renamed = db
+            .update_notification_channel(&channel.id, &rename_only)
+            .unwrap()
+            .unwrap();
+        assert_eq!(renamed.default_chat_id, "@my_channel");
+        assert_eq!(renamed.thread_id, "42");
+        assert_eq!(renamed.bot_token, token);
+
+        // Numeric, negative, and @username chat IDs are all accepted.
+        for chat_id in ["123456", "-1001234567890", "@abc", "@my_channel_1"] {
+            let created = db
+                .create_notification_channel(&telegram_input(token, chat_id))
+                .unwrap();
+            assert_eq!(created.default_chat_id, chat_id);
+        }
+        // An empty default chat ID is optional.
+        db.create_notification_channel(&telegram_input(token, "")).unwrap();
+
+        // Invalid tokens, chat IDs, and topic IDs are refused.
+        for bad_token in ["", "   ", "bad token", "token\nline"] {
+            assert!(
+                db.create_notification_channel(&telegram_input(bad_token, "123456"))
+                    .is_err(),
+                "token should be rejected: {bad_token:?}"
+            );
+        }
+        for bad_chat in ["chan-a", "+123", "@ab", "@abc-def", "@abc def", "--1", "-"] {
+            assert!(
+                db.create_notification_channel(&telegram_input(token, bad_chat))
+                    .is_err(),
+                "chat id should be rejected: {bad_chat}"
+            );
+        }
+        let mut bad_topic = telegram_input(token, "123456");
+        bad_topic.config.as_mut().unwrap().thread_id = Some("12a".to_owned());
+        assert!(db.create_notification_channel(&bad_topic).is_err());
+
+        // Flat JSON with the Telegram camelCase fields also parses.
+        let flat: NotificationChannelInput = serde_json::from_str(
+            r#"{"name":"TG","kind":"telegram_bot","botToken":"token","defaultChatId":"@channel","threadId":"7"}"#,
+        )
+        .unwrap();
+        let config = flat.effective_config();
+        assert_eq!(config.bot_token.as_deref(), Some("token"));
+        assert_eq!(config.default_chat_id.as_deref(), Some("@channel"));
+        assert_eq!(config.thread_id.as_deref(), Some("7"));
+
+        assert!(db.delete_notification_channel(&channel.id).unwrap());
+        assert!(!db.delete_notification_channel(&channel.id).unwrap());
+    }
+
+    #[test]
+    fn telegram_task_bindings_validate_overrides_by_channel_kind() {
+        let (_dir, db) = open_temp("telegram-bindings");
+        let task = db.create_task(&sample_draft(), "查油价").unwrap();
+        let telegram = db
+            .create_notification_channel(&telegram_input("123456:token", "123456"))
+            .unwrap();
+        let discord = db.create_notification_channel(&bot_input("bot-token")).unwrap();
+
+        for target in ["-1001234567890", "123456", "@my_channel"] {
+            let bindings = db
+                .set_task_notifications(
+                    &task.id,
+                    &[TaskNotificationBinding {
+                        channel_id: telegram.id.clone(),
+                        trigger_on: "always".to_owned(),
+                        target_override: target.to_owned(),
+                    }],
+                )
+                .unwrap();
+            assert_eq!(bindings[0].target_override, target);
+        }
+        for bad in ["chan-a", "@ab", "12abc", "+123"] {
+            assert!(
+                db.set_task_notifications(
+                    &task.id,
+                    &[TaskNotificationBinding {
+                        channel_id: telegram.id.clone(),
+                        trigger_on: "always".to_owned(),
+                        target_override: bad.to_owned(),
+                    }]
+                )
+                .is_err(),
+                "telegram override should be rejected: {bad}"
+            );
+        }
+        // Discord channels still require digits only, even for @usernames.
+        for bad in ["@channel", "-123", "chan-a"] {
+            assert!(
+                db.set_task_notifications(
+                    &task.id,
+                    &[TaskNotificationBinding {
+                        channel_id: discord.id.clone(),
+                        trigger_on: "always".to_owned(),
+                        target_override: bad.to_owned(),
+                    }]
+                )
+                .is_err(),
+                "discord override should be rejected: {bad}"
+            );
+        }
     }
 }

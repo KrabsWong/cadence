@@ -11,6 +11,7 @@
 
 mod db;
 mod env;
+mod notify;
 mod opencode;
 mod scheduler;
 mod webhook;
@@ -93,7 +94,7 @@ fn error_message(locale: &str, zh: &str, en: &str) -> String {
 ///
 /// Headless tests set `CHRONO_NO_BG=1` so `init_runtime` opens the database
 /// without spawning threads or binding a port.
-fn background_services_disabled() -> bool {
+pub(crate) fn background_services_disabled() -> bool {
     match std::env::var("CHRONO_NO_BG") {
         Ok(value) => matches!(
             value.trim().to_ascii_lowercase().as_str(),
@@ -474,6 +475,291 @@ impl ChronoCore {
         }
     }
 
+    /// Every notification channel, with secrets masked.
+    pub fn list_notification_channels() -> String {
+        match with_db(|db| db.list_notification_channels()) {
+            Ok(channels) => json!({ "ok": true, "channels": channels }).to_string(),
+            Err(message) => json!({
+                "ok": false,
+                "channels": [],
+                "errorMessage": message,
+            })
+            .to_string(),
+        }
+    }
+
+    /// The stored secret of one notification channel, for editing its form.
+    /// List calls stay redacted; only the edit dialog asks for this targeted
+    /// value so it can prefill the masked input.
+    pub fn get_notification_channel_secret(channel_id: String) -> String {
+        match with_db(|db| db.get_notification_channel(&channel_id)) {
+            Ok(Some(channel)) => json!({
+                "ok": true,
+                "webhookUrl": channel.webhook_url,
+                "botToken": channel.bot_token,
+            })
+            .to_string(),
+            Ok(None) => json!({
+                "ok": false,
+                "errorMessage": "通知渠道不存在或已被删除",
+            })
+            .to_string(),
+            Err(message) => json!({
+                "ok": false,
+                "errorMessage": message,
+            })
+            .to_string(),
+        }
+    }
+
+    /// Stores a new notification channel from `input_json`.
+    pub fn create_notification_channel(input_json: String) -> String {
+        let input: db::NotificationChannelInput = match serde_json::from_str(&input_json) {
+            Ok(input) => input,
+            Err(error) => {
+                return json!({
+                    "ok": false,
+                    "channel": null,
+                    "errorMessage": format!("通知渠道信息不完整：{error}"),
+                })
+                .to_string();
+            }
+        };
+        match with_db(|db| db.create_notification_channel(&input)) {
+            Ok(channel) => json!({ "ok": true, "channel": channel }).to_string(),
+            Err(message) => json!({
+                "ok": false,
+                "channel": null,
+                "errorMessage": message,
+            })
+            .to_string(),
+        }
+    }
+
+    /// Updates an existing notification channel in place.
+    pub fn update_notification_channel(channel_id: String, input_json: String) -> String {
+        let input: db::NotificationChannelInput = match serde_json::from_str(&input_json) {
+            Ok(input) => input,
+            Err(error) => {
+                return json!({
+                    "ok": false,
+                    "channel": null,
+                    "errorMessage": format!("通知渠道信息不完整：{error}"),
+                })
+                .to_string();
+            }
+        };
+        match with_db(|db| db.update_notification_channel(&channel_id, &input)) {
+            Ok(Some(channel)) => json!({ "ok": true, "channel": channel }).to_string(),
+            Ok(None) => json!({
+                "ok": false,
+                "channel": null,
+                "errorMessage": "通知渠道不存在或已被删除",
+            })
+            .to_string(),
+            Err(message) => json!({
+                "ok": false,
+                "channel": null,
+                "errorMessage": message,
+            })
+            .to_string(),
+        }
+    }
+
+    /// Deletes a notification channel and its task bindings.
+    pub fn delete_notification_channel(channel_id: String) -> String {
+        match with_db(|db| db.delete_notification_channel(&channel_id)) {
+            Ok(true) => json!({ "ok": true }).to_string(),
+            Ok(false) => json!({
+                "ok": false,
+                "errorMessage": "通知渠道不存在或已被删除",
+            })
+            .to_string(),
+            Err(message) => json!({ "ok": false, "errorMessage": message }).to_string(),
+        }
+    }
+
+    /// Replaces a task's notification bindings from `bindings_json` (an array).
+    pub fn set_task_notifications(task_id: String, bindings_json: String) -> String {
+        let bindings: Vec<db::TaskNotificationBinding> = match serde_json::from_str(&bindings_json)
+        {
+            Ok(bindings) => bindings,
+            Err(error) => {
+                return json!({
+                    "ok": false,
+                    "bindings": [],
+                    "errorMessage": format!("通知设置不完整：{error}"),
+                })
+                .to_string();
+            }
+        };
+        match with_db(|db| db.set_task_notifications(&task_id, &bindings)) {
+            Ok(bindings) => json!({ "ok": true, "bindings": bindings }).to_string(),
+            Err(message) => json!({
+                "ok": false,
+                "bindings": [],
+                "errorMessage": message,
+            })
+            .to_string(),
+        }
+    }
+
+    /// Sends a bilingual test message through one channel on a background
+    /// thread. Poll with `poll_notification_test(job_id)`.
+    pub fn start_test_notification_channel(
+        channel_id: String,
+        target_override: String,
+        locale: String,
+    ) -> String {
+        let job_id = Uuid::new_v4().to_string();
+        if let Ok(mut map) = notification_jobs().lock() {
+            map.insert(job_id.clone(), None);
+        }
+        let id_for_thread = job_id.clone();
+        std::thread::spawn(move || {
+            let locale = effective_locale(&locale);
+            let result = match with_db(|db| db.get_notification_channel(&channel_id)) {
+                Ok(Some(channel)) => {
+                    match notify::send_test_notification(&channel, &target_override, &locale) {
+                        Ok(()) => json!({ "ok": true }).to_string(),
+                        Err(message) => {
+                            json!({ "ok": false, "errorMessage": message }).to_string()
+                        }
+                    }
+                }
+                Ok(None) => json!({
+                    "ok": false,
+                    "errorMessage": error_message(
+                        &locale,
+                        "通知渠道不存在或已被删除",
+                        "This notification channel no longer exists.",
+                    ),
+                })
+                .to_string(),
+                Err(message) => json!({ "ok": false, "errorMessage": message }).to_string(),
+            };
+            if let Ok(mut map) = notification_jobs().lock() {
+                map.insert(id_for_thread, Some(result));
+            }
+        });
+        json!({ "ok": true, "jobId": job_id }).to_string()
+    }
+
+    /// Checks a background test job started by `start_test_notification_channel`.
+    pub fn poll_notification_test(job_id: String) -> String {
+        let Ok(mut map) = notification_jobs().lock() else {
+            return json!({ "status": "missing" }).to_string();
+        };
+        match map.get(&job_id) {
+            None => json!({ "status": "missing" }).to_string(),
+            Some(None) => json!({ "status": "running" }).to_string(),
+            Some(Some(_)) => {
+                let raw = map.remove(&job_id).flatten().unwrap_or_default();
+                let parsed: serde_json::Value = serde_json::from_str(&raw)
+                    .unwrap_or_else(|_| json!({ "ok": false, "errorMessage": null }));
+                json!({ "status": "done", "result": parsed }).to_string()
+            }
+        }
+    }
+
+    /// Auto-detects Telegram chats that have interacted with a bot on a
+    /// background thread. When `bot_token` is blank and `channel_id` names an
+    /// existing channel, the stored token is reused so editing a channel never
+    /// asks the user to paste it again. Poll with `poll_telegram_chat_detect`.
+    pub fn start_detect_telegram_chats(
+        bot_token: String,
+        channel_id: String,
+        locale: String,
+    ) -> String {
+        let job_id = Uuid::new_v4().to_string();
+        if let Ok(mut map) = telegram_detect_jobs().lock() {
+            map.insert(job_id.clone(), None);
+        }
+        let id_for_thread = job_id.clone();
+        std::thread::spawn(move || {
+            let locale = effective_locale(&locale);
+            let mut token = bot_token.trim().to_owned();
+            if token.is_empty() && !channel_id.trim().is_empty() {
+                match with_db(|db| db.get_notification_channel(channel_id.trim())) {
+                    Ok(Some(channel)) => token = channel.bot_token.trim().to_owned(),
+                    Ok(None) => {
+                        let result = json!({
+                            "ok": false,
+                            "candidates": [],
+                            "errorMessage": error_message(
+                                &locale,
+                                "通知渠道不存在或已被删除",
+                                "This notification channel no longer exists.",
+                            ),
+                        })
+                        .to_string();
+                        if let Ok(mut map) = telegram_detect_jobs().lock() {
+                            map.insert(id_for_thread, Some(result));
+                        }
+                        return;
+                    }
+                    Err(message) => {
+                        let result = json!({
+                            "ok": false,
+                            "candidates": [],
+                            "errorMessage": message,
+                        })
+                        .to_string();
+                        if let Ok(mut map) = telegram_detect_jobs().lock() {
+                            map.insert(id_for_thread, Some(result));
+                        }
+                        return;
+                    }
+                }
+            }
+            let result = if token.is_empty() {
+                json!({
+                    "ok": false,
+                    "candidates": [],
+                    "errorMessage": error_message(
+                        &locale,
+                        "请先填写 Telegram Bot Token。",
+                        "Enter a Telegram bot token first.",
+                    ),
+                })
+                .to_string()
+            } else {
+                match notify::detect_telegram_chats(&token, notify::TELEGRAM_API_BASE, &locale) {
+                    Ok(candidates) => json!({ "ok": true, "candidates": candidates }).to_string(),
+                    Err(message) => json!({
+                        "ok": false,
+                        "candidates": [],
+                        "errorMessage": message,
+                    })
+                    .to_string(),
+                }
+            };
+            if let Ok(mut map) = telegram_detect_jobs().lock() {
+                map.insert(id_for_thread, Some(result));
+            }
+        });
+        json!({ "ok": true, "jobId": job_id }).to_string()
+    }
+
+    /// Checks a background Telegram chat-detection job started by
+    /// `start_detect_telegram_chats`.
+    pub fn poll_telegram_chat_detect(job_id: String) -> String {
+        let Ok(mut map) = telegram_detect_jobs().lock() else {
+            return json!({ "status": "missing" }).to_string();
+        };
+        match map.get(&job_id) {
+            None => json!({ "status": "missing" }).to_string(),
+            Some(None) => json!({ "status": "running" }).to_string(),
+            Some(Some(_)) => {
+                let raw = map.remove(&job_id).flatten().unwrap_or_default();
+                let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|_| {
+                    json!({ "ok": false, "candidates": [], "errorMessage": null })
+                });
+                json!({ "status": "done", "result": parsed }).to_string()
+            }
+        }
+    }
+
     /// Turns the user's sentence into a task draft by asking OpenCode. A bad
     /// answer is retried once inside `opencode`; what comes back either way
     /// is plain-language.
@@ -643,6 +929,16 @@ impl ChronoCore {
 }
 
 fn intent_jobs() -> &'static Mutex<HashMap<String, Option<String>>> {
+    static JOBS: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn notification_jobs() -> &'static Mutex<HashMap<String, Option<String>>> {
+    static JOBS: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn telegram_detect_jobs() -> &'static Mutex<HashMap<String, Option<String>>> {
     static JOBS: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
     JOBS.get_or_init(|| Mutex::new(HashMap::new()))
 }

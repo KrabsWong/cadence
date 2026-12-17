@@ -19,26 +19,36 @@
  * each binding follows the store on its own.
  */
 
-import { Clipboard, Scroll, Text, View, signal } from "nsh";
-import type { JSX, TextStyle, ViewStyle } from "nsh";
-import { Button, Popover, Switch } from "nsh/base";
+import { Clipboard, Scroll, Text, View, effect, signal } from "nsh";
+import type { InputStyle, JSX, TextStyle, ViewStyle } from "nsh";
+import { Button, Input, Popover, Switch, Tab, Tabs } from "nsh/base";
 import { t } from "nsh/i18n";
 import * as api from "../api/chrono";
-import type { TaskItem, TaskStep } from "../api/chrono";
+import type {
+  NotificationChannel,
+  NotificationTriggerOn,
+  TaskItem,
+  TaskNotificationBinding,
+  TaskStep,
+} from "../api/chrono";
 import {
   askDeleteTask,
   askEditTask,
   askRunTask,
   closeTaskDetail,
+  notificationChannels,
   palette,
   pendingRunTask,
   refreshTasks,
+  resolvedScheme,
   runningTaskIds,
   selectedTaskId,
+  setActiveTab,
   settings,
   showToast,
   startingRunTask,
   tasks,
+  updateTaskNotifications,
 } from "../state/appStore";
 import { lineHeights, radii, typography } from "../theme/tokens";
 import PlanStepsPreview from "./PlanStepsPreview";
@@ -320,6 +330,10 @@ export default function DetailTopBar(props: { history?: JSX.Element }) {
               confirming={confirmingDelete()}
               deleting={deleting()}
               onClose={() => sheetOpen.set(false)}
+              onOpenNotificationSettings={() => {
+                sheetOpen.set(false);
+                setActiveTab("settings");
+              }}
               onToggleEnabled={(enabled) => {
                 void toggleEnabled(enabled);
               }}
@@ -374,6 +388,7 @@ function TaskSettingsSheet(props: {
   confirming: boolean;
   deleting: boolean;
   onClose: () => void;
+  onOpenNotificationSettings: () => void;
   onToggleEnabled: (enabled: boolean) => void;
   onToggleWebhook: (enabled: boolean) => void;
   onCopy: () => void;
@@ -383,6 +398,156 @@ function TaskSettingsSheet(props: {
   onCancelDelete: () => void;
   onConfirmDelete: () => void;
 }) {
+  const targetDrafts = signal<Record<string, string>>({});
+  const targetErrors = signal<Record<string, string>>({});
+  const overrideTimers = new Map<string, number>();
+  let lastTaskId = "";
+
+  effect(() => {
+    const id = selectedTaskId() ?? "";
+    if (id === lastTaskId) return;
+    lastTaskId = id;
+    for (const timer of overrideTimers.values()) clearTimeout(timer);
+    overrideTimers.clear();
+    targetDrafts.set({});
+    targetErrors.set({});
+  });
+
+  function sheetTask(): TaskItem | undefined {
+    const id = selectedTaskId();
+    return tasks().find((task) => task.id === id);
+  }
+
+  function taskBindings(): TaskNotificationBinding[] {
+    return sheetTask()?.notifications ?? [];
+  }
+
+  function bindingFor(channelId: string): TaskNotificationBinding | undefined {
+    return taskBindings().find((binding) => binding.channelId === channelId);
+  }
+
+  function upsertBinding(
+    channelId: string,
+    patch: Partial<Omit<TaskNotificationBinding, "channelId">>,
+  ): TaskNotificationBinding[] {
+    const current = taskBindings();
+    const existing = current.find((binding) => binding.channelId === channelId);
+    const next: TaskNotificationBinding = {
+      channelId,
+      triggerOn: patch.triggerOn ?? existing?.triggerOn ?? "always",
+      targetOverride: patch.targetOverride ?? existing?.targetOverride ?? "",
+    };
+    if (existing !== undefined) {
+      return current.map((binding) => (binding.channelId === channelId ? next : binding));
+    }
+    return [...current, next];
+  }
+
+  function toggleChannelBinding(channel: NotificationChannel, enabled: boolean): void {
+    const id = selectedTaskId();
+    if (id === null) return;
+    const next = enabled
+      ? upsertBinding(channel.id, { triggerOn: "always", targetOverride: "" })
+      : taskBindings().filter((binding) => binding.channelId !== channel.id);
+    if (!enabled) {
+      const timer = overrideTimers.get(channel.id);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        overrideTimers.delete(channel.id);
+      }
+    }
+    void updateTaskNotifications(id, next);
+  }
+
+  function setBindingTrigger(channelId: string, triggerOn: NotificationTriggerOn): void {
+    const id = selectedTaskId();
+    if (id === null || bindingFor(channelId) === undefined) return;
+    void updateTaskNotifications(id, upsertBinding(channelId, { triggerOn }));
+  }
+
+  function overrideValue(channelId: string, stored: string): string {
+    const drafts = targetDrafts();
+    return Object.prototype.hasOwnProperty.call(drafts, channelId) ? drafts[channelId] : stored;
+  }
+
+  function channelKind(channelId: string): string {
+    return notificationChannels().find((channel) => channel.id === channelId)?.kind ?? "";
+  }
+
+  function isValidTargetOverride(channelId: string, raw: string): boolean {
+    if (raw.length === 0) return true;
+    if (channelKind(channelId) === "telegram_bot") {
+      return /^-?[0-9]+$/.test(raw) || /^@[A-Za-z0-9_]{3,64}$/.test(raw);
+    }
+    return /^[0-9]+$/.test(raw);
+  }
+
+  function targetInvalidMessage(channelId: string): string {
+    return channelKind(channelId) === "telegram_bot"
+      ? t("taskTargetTelegramInvalid")
+      : t("taskTargetInvalid");
+  }
+
+  function commitOverride(channelId: string): void {
+    const id = selectedTaskId();
+    if (id === null) return;
+    const drafts = targetDrafts();
+    if (!Object.prototype.hasOwnProperty.call(drafts, channelId)) return;
+    const raw = drafts[channelId].trim();
+    if (!isValidTargetOverride(channelId, raw)) {
+      targetErrors.update((current) => ({
+        ...current,
+        [channelId]: targetInvalidMessage(channelId),
+      }));
+      return;
+    }
+    targetErrors.update((current) => {
+      const next = { ...current };
+      delete next[channelId];
+      return next;
+    });
+    const existing = bindingFor(channelId);
+    if (existing === undefined || existing.targetOverride === raw) return;
+    void updateTaskNotifications(id, upsertBinding(channelId, { targetOverride: raw }));
+  }
+
+  function scheduleOverrideSave(channelId: string): void {
+    const previous = overrideTimers.get(channelId);
+    if (previous !== undefined) clearTimeout(previous);
+    const timer = setTimeout(() => {
+      overrideTimers.delete(channelId);
+      commitOverride(channelId);
+    }, 60);
+    overrideTimers.set(channelId, timer);
+  }
+
+  function changeOverride(channelId: string, raw: string): void {
+    targetDrafts.update((current) => ({ ...current, [channelId]: raw }));
+    const trimmed = raw.trim();
+    if (!isValidTargetOverride(channelId, trimmed)) {
+      targetErrors.update((current) => ({
+        ...current,
+        [channelId]: targetInvalidMessage(channelId),
+      }));
+      return;
+    }
+    targetErrors.update((current) => {
+      const next = { ...current };
+      delete next[channelId];
+      return next;
+    });
+    scheduleOverrideSave(channelId);
+  }
+
+  function flushOverride(channelId: string): void {
+    const timer = overrideTimers.get(channelId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      overrideTimers.delete(channelId);
+    }
+    commitOverride(channelId);
+  }
+
   /** The link is live only when the routine's switch and the global one agree. */
   function webhookActive(): boolean {
     return props.webhookGlobalEnabled && props.webhookEnabled;
@@ -530,6 +695,121 @@ function TaskSettingsSheet(props: {
             />
           </View>
         </View>
+
+        <SheetSection label={t("taskNotificationsTitle")}>
+          <Text style={sheetHintStyle()}>{t("taskNotificationsDesc")}</Text>
+          <If when={notificationChannels().length === 0}>
+            <View testID="task-notifications-empty" style={{ gap: 8 }}>
+              <Text style={sheetProseStyle()}>{t("taskNotificationsEmpty")}</Text>
+              <Button
+                testID="task-notifications-open-settings"
+                accessibilityLabel={t("taskNotificationsOpenSettings")}
+                onPress={props.onOpenNotificationSettings}
+                style={outlineButtonStyle()}
+                hoverStyle={{ backgroundColor: palette().cardHover }}
+              >
+                <Text style={outlineButtonTextStyle()}>
+                  {t("taskNotificationsOpenSettings")}
+                </Text>
+              </Button>
+            </View>
+          </If>
+          <If when={notificationChannels().length > 0}>
+            <View testID="task-notification-channels" style={{ gap: 12 }}>
+              <Each of={notificationChannels()} key={(channel) => channel.id}>
+                {(channel) => {
+                  const bound = () => bindingFor(channel().id) !== undefined;
+                  const trigger = () =>
+                    bindingFor(channel().id)?.triggerOn ?? "always";
+                  const targetError = () => targetErrors()[channel().id];
+                  const targetLabel = () =>
+                    channel().kind === "discord_bot"
+                      ? t("taskTargetBotLabel")
+                      : channel().kind === "telegram_bot"
+                        ? t("taskTargetTelegramLabel")
+                        : t("taskTargetWebhookLabel");
+                  const targetPlaceholder = () =>
+                    channel().kind === "discord_bot"
+                      ? t("taskTargetBotPlaceholder")
+                      : channel().kind === "telegram_bot"
+                        ? t("taskTargetTelegramPlaceholder")
+                        : t("taskTargetWebhookPlaceholder");
+                  return (
+                    <View
+                      testID={`task-notification-channel-${channel().id}`}
+                      style={{ gap: 8 }}
+                    >
+                      <View style={triggerRowStyle()}>
+                        <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                          <Text style={sheetRowTitleStyle()}>
+                            {channel().name}
+                          </Text>
+                          <Text style={sheetHintStyle()}>
+                            {channel().kind === "discord_bot"
+                              ? t("notificationKindBot")
+                              : channel().kind === "telegram_bot"
+                                ? t("notificationKindTelegram")
+                                : t("notificationKindWebhook")}
+                          </Text>
+                        </View>
+                        <Switch
+                          testID={`task-notification-switch-${channel().id}`}
+                          checked={bound()}
+                          accessibilityLabel={channel().name}
+                          onChange={(event) =>
+                            toggleChannelBinding(channel(), event.checked)
+                          }
+                          style={{ flexShrink: 0 }}
+                          trackStyle={switchTrackStyle(bound())}
+                          thumbStyle={switchThumbStyle(bound())}
+                        />
+                      </View>
+
+                      <If when={bound()}>
+                        <View style={{ gap: 6 }}>
+                          <Text style={sheetLabelStyle()}>
+                            {t("taskNotificationsTriggerLabel")}
+                          </Text>
+                          <TaskTriggerPicker
+                            channelId={channel().id}
+                            value={trigger()}
+                            onPick={(next) => setBindingTrigger(channel().id, next)}
+                          />
+                        </View>
+                        <View style={{ gap: 6 }}>
+                          <Text style={sheetLabelStyle()}>{targetLabel()}</Text>
+                          <Input
+                            testID={`task-notification-target-${channel().id}`}
+                            value={overrideValue(
+                              channel().id,
+                              bindingFor(channel().id)?.targetOverride ?? "",
+                            )}
+                            placeholder={targetPlaceholder()}
+                            accessibilityLabel={targetLabel()}
+                            onChange={(event) =>
+                              changeOverride(channel().id, event.value)
+                            }
+                            onSubmit={() => flushOverride(channel().id)}
+                            onBlur={() => flushOverride(channel().id)}
+                            style={sheetInputStyle()}
+                          />
+                          <If when={targetError() !== undefined}>
+                            <Text
+                              testID={`task-notification-target-error-${channel().id}`}
+                              style={sheetWarnStyle()}
+                            >
+                              {targetError() ?? ""}
+                            </Text>
+                          </If>
+                        </View>
+                      </If>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </If>
+        </SheetSection>
       </Scroll>
 
       <View style={sheetFooterStyle()}>
@@ -606,6 +886,76 @@ function SheetSection(props: { label: string; children?: JSX.Element }) {
       <Text style={sheetLabelStyle()}>{props.label}</Text>
       {props.children}
     </View>
+  );
+}
+
+const TRIGGER_OPTIONS: Array<{ value: NotificationTriggerOn; key: string }> = [
+  { value: "always", key: "taskNotificationsTriggerAlways" },
+  { value: "success", key: "taskNotificationsTriggerSuccess" },
+  { value: "failed", key: "taskNotificationsTriggerFailed" },
+];
+
+function TaskTriggerPicker(props: {
+  channelId: string;
+  value: NotificationTriggerOn;
+  onPick: (value: NotificationTriggerOn) => void;
+}) {
+  return (
+    <Tabs
+      orientation="horizontal"
+      accessibilityLabel={t("taskNotificationsTriggerLabel")}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        alignSelf: "flex-start",
+        padding: 2,
+        borderRadius: radii.control,
+        backgroundColor: palette().segment,
+      }}
+      indicatorStyle={{
+        top: 2,
+        bottom: 2,
+        borderRadius: 5,
+        backgroundColor:
+          resolvedScheme() === "light" ? palette().card : palette().cardSelected,
+        boxShadow: "0 1px 2px #0000001F",
+      }}
+    >
+      <Each of={TRIGGER_OPTIONS} key={(option) => option.value}>
+        {(option) => {
+          const selected = () => props.value === option().value;
+          const label = () => t(option().key as "taskNotificationsTriggerAlways");
+          return (
+            <Tab
+              testID={`task-notification-trigger-${props.channelId}-${option().value}`}
+              selected={selected()}
+              accessibilityLabel={label()}
+              onPress={() => props.onPick(option().value)}
+              style={{
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                borderRadius: 5,
+                backgroundColor: "transparent",
+              }}
+              hoverStyle={selected() ? undefined : { opacity: 0.85 }}
+            >
+              <Text
+                style={{
+                  fontSize: typography.caption,
+                  lineHeight: lineHeights.caption,
+                  fontWeight: selected() ? 600 : 500,
+                  color: selected()
+                    ? palette().textPrimary
+                    : palette().textSecondary,
+                }}
+              >
+                {label()}
+              </Text>
+            </Tab>
+          );
+        }}
+      </Each>
+    </Tabs>
   );
 }
 
@@ -904,6 +1254,31 @@ function triggerRowStyle(): ViewStyle {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
+  };
+}
+
+function sheetInputStyle(): InputStyle {
+  return {
+    height: 28,
+    paddingHorizontal: 8,
+    paddingVertical: 0,
+    borderRadius: radii.control,
+    backgroundColor: palette().well,
+    borderWidth: 1,
+    borderColor: palette().wellBorder,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().textPrimary,
+    placeholderColor: palette().textTertiary,
+    caretColor: palette().accentText,
+  };
+}
+
+function sheetWarnStyle(): TextStyle {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().warnText,
   };
 }
 

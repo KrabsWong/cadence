@@ -12,9 +12,13 @@ import { setLocale, t } from "nsh/i18n";
 import * as api from "../api/chrono";
 import type {
   EnvironmentInfo,
+  NotificationChannel,
+  NotificationChannelInput,
   Settings,
   SettingsPatch,
   TaskItem,
+  TaskNotificationBinding,
+  TelegramChatCandidate,
 } from "../api/chrono";
 import { DEFAULT_SETTINGS } from "../api/chrono";
 import { paletteFor } from "../theme/tokens";
@@ -35,6 +39,9 @@ export const models = signal<string[]>([]);
 
 /** Every task, newest first. */
 export const tasks = signal<TaskItem[]>([]);
+
+/** Every configured completion-notification channel, secrets masked. */
+export const notificationChannels = signal<NotificationChannel[]>([]);
 
 /** The tasks running right now, as the background scheduler reports them. */
 export const runningTaskIds = signal<string[]>([]);
@@ -191,13 +198,15 @@ async function loadSettings(): Promise<void> {
 async function loadWorkspace(): Promise<void> {
   await loadSettings();
 
-  const [modelResult, taskResult] = await Promise.all([
+  const [modelResult, taskResult, channelResult] = await Promise.all([
     api.listModels(false).catch(() => null),
     api.listTasks().catch(() => null),
+    api.listNotificationChannels().catch(() => null),
   ]);
 
   if (modelResult?.ok) models.set(modelResult.models);
   if (taskResult?.ok) tasks.set(taskResult.tasks);
+  if (channelResult?.ok) notificationChannels.set(channelResult.channels);
 }
 
 let bootStarted = false;
@@ -498,6 +507,213 @@ export async function toggleTask(taskId: string, enabled: boolean): Promise<void
   } catch {
     tasks.set(before);
     showToast(t("taskToggleFailed"));
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Notification channels                                               */
+/* ------------------------------------------------------------------ */
+
+/** Reloads the notification channels from the core. */
+export async function refreshNotificationChannels(): Promise<void> {
+  try {
+    const result = await api.listNotificationChannels();
+    if (result.ok) notificationChannels.set(result.channels);
+  } catch {
+    // Keep what the Settings list already shows.
+  }
+}
+
+/** Whether the centered channel dialog is open. */
+export const notificationChannelDialogOpen = signal(false);
+
+/** The channel being edited; `null` while creating a new one. */
+export const editingNotificationChannel = signal<NotificationChannel | null>(null);
+
+/** Loads one channel's stored secret for prefilling the edit dialog. */
+export async function getNotificationChannelSecret(
+  channelId: string,
+): Promise<{ ok: boolean; webhookUrl: string; botToken: string; errorMessage?: string }> {
+  try {
+    const result = await api.getNotificationChannelSecret(channelId);
+    return {
+      ok: result.ok,
+      webhookUrl: result.webhookUrl ?? "",
+      botToken: result.botToken ?? "",
+      errorMessage: result.errorMessage,
+    };
+  } catch {
+    return {
+      ok: false,
+      webhookUrl: "",
+      botToken: "",
+      errorMessage: t("notificationUnknownError"),
+    };
+  }
+}
+
+/** Opens the dialog to add a notification channel. */
+export function openCreateNotificationChannel(): void {
+  editingNotificationChannel.set(null);
+  notificationChannelDialogOpen.set(true);
+}
+
+/** Opens the dialog to edit an existing notification channel. */
+export function openEditNotificationChannel(channel: NotificationChannel): void {
+  editingNotificationChannel.set(channel);
+  notificationChannelDialogOpen.set(true);
+}
+
+/** Closes the channel dialog without saving. */
+export function closeNotificationChannelDialog(): void {
+  notificationChannelDialogOpen.set(false);
+  editingNotificationChannel.set(null);
+}
+
+/** Creates or updates a channel through the dialog; closes on success. */
+export async function saveNotificationChannel(
+  input: NotificationChannelInput,
+): Promise<{ ok: boolean; errorMessage?: string }> {
+  const editing = editingNotificationChannel();
+  try {
+    const result =
+      editing === null
+        ? await api.createNotificationChannel(input)
+        : await api.updateNotificationChannel(editing.id, input);
+    if (!result.ok || result.channel === null) {
+      return {
+        ok: false,
+        errorMessage: result.errorMessage || t("notificationChannelSaveFailed"),
+      };
+    }
+    await refreshNotificationChannels();
+    closeNotificationChannelDialog();
+    showToast(t("notificationChannelSavedToast", { name: result.channel.name }));
+    return { ok: true };
+  } catch {
+    return { ok: false, errorMessage: t("notificationChannelSaveFailed") };
+  }
+}
+
+/** Turns a channel's deliveries on or off. */
+export async function toggleNotificationChannel(
+  channel: NotificationChannel,
+  enabled: boolean,
+): Promise<void> {
+  const before = notificationChannels();
+  notificationChannels.set(
+    before.map((item) => (item.id === channel.id ? { ...item, enabled } : item)),
+  );
+  const input: NotificationChannelInput = {
+    name: channel.name,
+    kind: channel.kind,
+    enabled,
+    config: {
+      webhookUrl: "",
+      threadId: channel.threadId,
+      botToken: "",
+      defaultChannelId: channel.defaultChannelId,
+      defaultChatId: channel.defaultChatId,
+    },
+  };
+  try {
+    const result = await api.updateNotificationChannel(channel.id, input);
+    if (!result.ok) {
+      notificationChannels.set(before);
+      showToast(t("notificationChannelToggleFailed"));
+    }
+  } catch {
+    notificationChannels.set(before);
+    showToast(t("notificationChannelToggleFailed"));
+  }
+}
+
+/** Deletes a channel and refreshes tasks whose bindings cascaded away. */
+export async function deleteNotificationChannel(channel: NotificationChannel): Promise<boolean> {
+  try {
+    const result = await api.deleteNotificationChannel(channel.id);
+    if (!result.ok) {
+      showToast(result.errorMessage || t("notificationChannelDeleteFailed"));
+      return false;
+    }
+    await refreshNotificationChannels();
+    await refreshTasks();
+    showToast(t("notificationChannelDeletedToast", { name: channel.name }));
+    return true;
+  } catch {
+    showToast(t("notificationChannelDeleteFailed"));
+    return false;
+  }
+}
+
+/** Sends a test message and reports the outcome with a toast. */
+export async function testNotificationChannel(
+  channelId: string,
+  targetOverride = "",
+): Promise<{ ok: boolean; errorMessage?: string | null }> {
+  const locale = settings()?.locale === "en" ? "en" : "zh-CN";
+  try {
+    const result = await api.testNotificationChannel(channelId, targetOverride, locale);
+    if (!result.ok) {
+      showToast(
+        t("notificationTestFailed", {
+          message: result.errorMessage || t("notificationUnknownError"),
+        }),
+      );
+      return result;
+    }
+    const telegram =
+      notificationChannels().find((channel) => channel.id === channelId)?.kind === "telegram_bot";
+    showToast(t(telegram ? "notificationTestSuccessTelegram" : "notificationTestSuccess"));
+    return result;
+  } catch {
+    showToast(t("notificationTestFailed", { message: t("notificationUnknownError") }));
+    return { ok: false, errorMessage: t("notificationUnknownError") };
+  }
+}
+
+/** Auto-detects Telegram chats for the setup helper using the UI locale. */
+export async function detectTelegramChats(
+  botToken: string,
+  channelId = "",
+): Promise<{ ok: boolean; candidates: TelegramChatCandidate[]; errorMessage?: string | null }> {
+  const locale = settings()?.locale === "en" ? "en" : "zh-CN";
+  try {
+    return await api.detectTelegramChats(botToken, channelId, locale);
+  } catch {
+    return {
+      ok: false,
+      candidates: [],
+      errorMessage: t("notificationTelegramDetectFailed"),
+    };
+  }
+}
+
+/** Replaces one task's notification bindings, optimistic with rollback. */
+export async function updateTaskNotifications(
+  taskId: string,
+  bindings: TaskNotificationBinding[],
+): Promise<boolean> {
+  const before = tasks();
+  tasks.set(
+    before.map((task) =>
+      task.id === taskId ? { ...task, notifications: bindings } : task,
+    ),
+  );
+  try {
+    const result = await api.setTaskNotifications(taskId, bindings);
+    if (!result.ok) {
+      tasks.set(before);
+      showToast(t("taskNotificationsFailedToast"));
+      return false;
+    }
+    showToast(t("taskNotificationsSavedToast"));
+    await refreshTasks();
+    return true;
+  } catch {
+    tasks.set(before);
+    showToast(t("taskNotificationsFailedToast"));
+    return false;
   }
 }
 

@@ -16,6 +16,7 @@ chrono = { version = "0.4", features = ["clock"] }
 uuid = { version = "1", features = ["v4"] }
 cron = "0.15"
 tiny_http = "0.12"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
 # Task scheduling and the local trigger service arrive in a later work order;
 # the dependencies stay so the manifest does not churn between builds.

@@ -145,6 +145,8 @@ fn normalize_choice(value: &str, known: &[&str], fallback: &str) -> String {
 pub enum IntentError {
     /// The `opencode` executable could not be started or failed.
     Unavailable(String),
+    /// The configured model is no longer available.
+    ModelUnavailable(String),
     /// The command did not finish in time and was killed.
     TimedOut(u64),
     /// Even after the corrective retry the answer was unusable.
@@ -165,6 +167,9 @@ impl IntentError {
             IntentError::Unavailable(_) => {
                 "智能助手暂时用不了，请确认 OpenCode 已经安装并在设置里配置好，然后再试一次。"
                     .to_owned()
+            }
+            IntentError::ModelUnavailable(model) => {
+                model_unavailable_message(model, english)
             }
             IntentError::TimedOut(_) if english => {
                 "That took a little too long. Please try again in a moment.".to_owned()
@@ -189,6 +194,9 @@ impl std::fmt::Display for IntentError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             IntentError::Unavailable(reason) => write!(f, "opencode unavailable: {reason}"),
+            IntentError::ModelUnavailable(model) => {
+                write!(f, "configured model unavailable: {model}")
+            }
             IntentError::TimedOut(seconds) => write!(f, "opencode timed out after {seconds}s"),
             IntentError::Unusable(reason) => write!(f, "unusable intent answer: {reason}"),
         }
@@ -199,6 +207,28 @@ impl std::error::Error for IntentError {}
 
 fn is_english(locale: &str) -> bool {
     locale.trim().to_ascii_lowercase().starts_with("en")
+}
+
+/// The user-facing message for an unavailable configured model, naming it
+/// when it is known.
+fn model_unavailable_message(model: &str, english: bool) -> String {
+    let model = model.trim();
+    if english {
+        if model.is_empty() {
+            "The configured model is no longer available. Open Settings to refresh and choose \
+             another model."
+                .to_owned()
+        } else {
+            format!(
+                "The configured model \"{model}\" is no longer available. Open Settings to \
+                 refresh and choose another model."
+            )
+        }
+    } else if model.is_empty() {
+        "当前设置的模型已不可用，请到「设置 → 模型」刷新并重新选择。".to_owned()
+    } else {
+        format!("当前设置的模型「{model}」已不可用，请到「设置 → 模型」刷新并重新选择。")
+    }
 }
 
 /// The system instruction for turning a sentence into a draft.
@@ -714,6 +744,7 @@ impl IntentClient {
         run_opencode(&self.opencode, &self.model, prompt, self.timeout).map_err(|failure| {
             match failure {
                 RunFailure::Unavailable(reason) => AttemptError::Unavailable(reason),
+                RunFailure::ModelUnavailable(model) => AttemptError::ModelUnavailable(model),
                 RunFailure::TimedOut(seconds) => AttemptError::TimedOut(seconds),
             }
         })
@@ -724,6 +755,8 @@ impl IntentClient {
 enum RunFailure {
     /// The executable could not be started or exited unsuccessfully.
     Unavailable(String),
+    /// The configured model is no longer available.
+    ModelUnavailable(String),
     /// The command did not finish in time and was killed.
     TimedOut(u64),
 }
@@ -795,6 +828,9 @@ fn run_opencode_in_dir(
     let stderr = join_reader(stderr).unwrap_or_default();
 
     if !status.success() {
+        if is_model_unavailable_error(&stderr) || is_model_unavailable_error(&stdout) {
+            return Err(RunFailure::ModelUnavailable(model.to_owned()));
+        }
         let detail = first_line(&stderr)
             .or_else(|| first_line(&stdout))
             .unwrap_or_else(|| format!("exit status {status}"));
@@ -823,9 +859,24 @@ fn first_line(text: &str) -> Option<String> {
     Some(line.to_owned())
 }
 
+/// Whether opencode's output reports that the configured model no longer
+/// exists.
+fn is_model_unavailable_error(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "model unavailable",
+        "model not found",
+        "unknown model",
+        "invalid model",
+    ]
+    .iter()
+    .any(|pattern| lower.contains(pattern))
+}
+
 /// One attempt's failure, before it becomes an [`IntentError`].
 enum AttemptError {
     Unavailable(String),
+    ModelUnavailable(String),
     TimedOut(u64),
     Unusable(String),
 }
@@ -834,6 +885,7 @@ impl From<AttemptError> for IntentError {
     fn from(error: AttemptError) -> Self {
         match error {
             AttemptError::Unavailable(reason) => IntentError::Unavailable(reason),
+            AttemptError::ModelUnavailable(model) => IntentError::ModelUnavailable(model),
             AttemptError::TimedOut(seconds) => IntentError::TimedOut(seconds),
             AttemptError::Unusable(reason) => IntentError::Unusable(reason),
         }
@@ -944,6 +996,8 @@ impl<'a> ExecutionTask<'a> {
 pub enum ExecutionError {
     /// OpenCode could not be started, or it exited unsuccessfully.
     Unavailable(String),
+    /// The configured model is no longer available.
+    ModelUnavailable(String),
     /// The run did not finish in time and was stopped.
     TimedOut(u64),
     /// The answer carried nothing readable.
@@ -971,6 +1025,9 @@ impl ExecutionError {
                     .to_owned()
             }
             ExecutionError::Unavailable(_) => "这次没能连上执行助手，稍后再试一次就好。".to_owned(),
+            ExecutionError::ModelUnavailable(model) => {
+                model_unavailable_message(model, english)
+            }
             ExecutionError::TimedOut(_) if english => {
                 "This task took too long, so it was stopped. Please try again later.".to_owned()
             }
@@ -999,6 +1056,9 @@ impl std::fmt::Display for ExecutionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ExecutionError::Unavailable(reason) => write!(f, "execution unavailable: {reason}"),
+            ExecutionError::ModelUnavailable(model) => {
+                write!(f, "configured model unavailable: {model}")
+            }
             ExecutionError::TimedOut(seconds) => {
                 write!(f, "execution timed out after {seconds}s")
             }
@@ -1913,6 +1973,7 @@ impl ExecutionClient {
 fn run_failure_to_execution_error(failure: RunFailure) -> ExecutionError {
     match failure {
         RunFailure::Unavailable(reason) => ExecutionError::Unavailable(reason),
+        RunFailure::ModelUnavailable(model) => ExecutionError::ModelUnavailable(model),
         RunFailure::TimedOut(seconds) => ExecutionError::TimedOut(seconds),
     }
 }
@@ -2190,12 +2251,128 @@ impl ExecutionManager {
             )
         });
 
+        // Deliver completion notifications on a detached thread so a slow or
+        // unreachable provider never delays the run finishing. Headless UI
+        // runs set CHRONO_NO_BG, which keeps tests off the network.
+        if !crate::background_services_disabled() {
+            let manager = self.clone();
+            let task_id = job.task_id.clone();
+            let run_id = job.run_id.clone();
+            let status_for_notify = status.clone();
+            let result_type_for_notify = result_type.clone();
+            let payload_for_notify = payload.clone();
+            let summary_for_notify = summary.clone();
+            let locale = job.locale.clone();
+            thread::spawn(move || {
+                manager.notify_task_run(
+                    task_id,
+                    run_id,
+                    status_for_notify,
+                    result_type_for_notify,
+                    payload_for_notify,
+                    summary_for_notify,
+                    locale,
+                );
+            });
+        }
+
         self.note_changed(&job.task_id);
         if let Ok(mut state) = self.inner.state.lock() {
             state.active = state.active.saturating_sub(1);
             state.running.remove(&job.task_id);
         }
         self.pump();
+    }
+
+    /// Looks up enabled bindings for a finished run and delivers them one by
+    /// one. Runs on a detached thread; a provider failure never affects the
+    /// run record.
+    fn notify_task_run(
+        &self,
+        task_id: String,
+        run_id: String,
+        status: String,
+        result_type: String,
+        payload: String,
+        summary_line: String,
+        locale: String,
+    ) {
+        let collected = self.with_db(|db| {
+            let bindings = db.get_task_notifications(&task_id)?;
+            if bindings.is_empty() {
+                return Ok(None);
+            }
+            let Some(task) = db.get_task(&task_id)? else {
+                return Ok(None);
+            };
+            let detail = db.get_run_detail(&run_id)?;
+            let trigger_type = detail
+                .as_ref()
+                .map(|run| run.trigger_type.clone())
+                .unwrap_or_default();
+            let duration_ms = detail.as_ref().and_then(|run| run.duration_ms);
+            let finished_at = detail
+                .as_ref()
+                .and_then(|run| run.finished_at)
+                .or_else(|| detail.as_ref().map(|run| run.started_at));
+            let channels = db.list_notification_channels()?;
+            let mut targets = Vec::new();
+            for binding in bindings {
+                if !crate::notify::trigger_matches(&binding.trigger_on, &status) {
+                    continue;
+                }
+                let Some(channel) = channels
+                    .iter()
+                    .find(|channel| channel.id == binding.channel_id && channel.enabled)
+                else {
+                    continue;
+                };
+                targets.push((channel.clone(), binding.target_override.clone()));
+            }
+            let english = locale.trim().to_ascii_lowercase().starts_with("en");
+            let zh = task.schedule_human_zh.trim();
+            let en = task.schedule_human_en.trim();
+            let (preferred, fallback) = if english { (en, zh) } else { (zh, en) };
+            let schedule = if !preferred.is_empty() {
+                preferred
+            } else {
+                fallback
+            };
+            let schedule_human = if schedule.is_empty() {
+                None
+            } else {
+                Some(schedule.to_owned())
+            };
+            Ok(Some((
+                task.title,
+                trigger_type,
+                duration_ms,
+                finished_at,
+                schedule_human,
+                targets,
+            )))
+        });
+
+        let Ok(Some((task_title, trigger_type, duration_ms, finished_at, schedule_human, targets))) =
+            collected
+        else {
+            return;
+        };
+        let payload = crate::notify::RunNotificationPayload {
+            task_title,
+            status,
+            trigger_type,
+            duration_ms,
+            finished_at,
+            result_type: Some(result_type),
+            result_payload: Some(payload),
+            summary_line: Some(summary_line),
+            schedule_human,
+            locale,
+        };
+        for (channel, target_override) in targets {
+            let _ = crate::notify::deliver_notification(&channel, &target_override, &payload);
+        }
     }
 
     fn execute_job(&self, job: &ExecutionJob) -> Result<ParsedExecution, ExecutionError> {
@@ -3278,6 +3455,97 @@ mod tests {
         let en = ExecutionError::TimedOut(300).friendly_message("en");
         assert!(en.contains("too long"));
         assert!(!en.contains("300"));
+    }
+
+    #[test]
+    fn model_unavailable_messages_name_the_model_and_settings() {
+        let model = "magpie/opencode-go/deepseek-v4.1-flash-fast";
+        let execution = ExecutionError::ModelUnavailable(model.to_owned());
+        let zh = execution.friendly_message("zh-CN");
+        assert!(zh.contains(model));
+        assert!(zh.contains("设置"));
+        assert!(zh.contains("模型"));
+        let en = execution.friendly_message("en-US");
+        assert!(en.contains(model));
+        assert!(en.contains("Settings"));
+        assert!(en.contains("no longer available"));
+
+        let intent = IntentError::ModelUnavailable(model.to_owned());
+        assert_eq!(intent.friendly_message("zh-CN"), zh);
+        assert_eq!(intent.friendly_message("en"), en);
+
+        let empty = ExecutionError::ModelUnavailable(String::new());
+        assert!(!empty.friendly_message("zh-CN").contains("「」"));
+        assert!(!empty.friendly_message("en").contains("\"\""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_model_unavailable_failure_is_classified_apart_from_unavailable() {
+        let dir = TempDir::new("model-unavailable");
+        let script = write_script(
+            dir.path(),
+            "opencode",
+            "printf 'Error: Model unavailable: magpie/opencode-go/deepseek-v4.1-flash-fast\\n' >&2\nexit 1",
+        );
+
+        let intent_client = IntentClient::new(&script, "magpie/opencode-go/deepseek-v4.1-flash-fast");
+        let intent_error = intent_client
+            .parse_intent("每天十点查油价", "zh-CN")
+            .unwrap_err();
+        assert!(matches!(
+            intent_error,
+            IntentError::ModelUnavailable(ref model)
+                if model == "magpie/opencode-go/deepseek-v4.1-flash-fast"
+        ));
+
+        let execution_client =
+            ExecutionClient::new(&script, "magpie/opencode-go/deepseek-v4.1-flash-fast");
+        let execution_error = execution_client
+            .execute(&ExecutionTask::new("查询深圳油价", "table", "zh-CN"))
+            .unwrap_err();
+        assert!(matches!(
+            execution_error,
+            ExecutionError::ModelUnavailable(ref model)
+                if model == "magpie/opencode-go/deepseek-v4.1-flash-fast"
+        ));
+        let message = execution_error.friendly_message("zh-CN");
+        assert!(message.contains("设置"));
+        assert!(message.contains("magpie/opencode-go/deepseek-v4.1-flash-fast"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_unavailable_patterns_are_detected_case_insensitively_in_stdout_or_stderr() {
+        let dir = TempDir::new("model-patterns");
+        for (index, (pattern, to_stdout)) in [
+            ("Model Unavailable", false),
+            ("model not found", true),
+            ("Unknown Model", false),
+            ("INVALID MODEL", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let body = format!(
+                "printf 'Error: {pattern}: test/model\\n' > {}\nexit 1",
+                if to_stdout { "&1" } else { "&2" }
+            );
+            let script = write_script(dir.path(), &format!("opencode-{index}"), &body);
+            let failure = run_opencode_in_dir(
+                &script,
+                "test/model",
+                "prompt",
+                Duration::from_secs(5),
+                None,
+            )
+            .err()
+            .expect("should fail");
+            assert!(matches!(
+                failure,
+                RunFailure::ModelUnavailable(ref model) if model == "test/model"
+            ));
+        }
     }
 
     #[cfg(unix)]

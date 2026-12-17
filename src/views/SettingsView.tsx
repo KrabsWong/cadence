@@ -11,17 +11,23 @@ import { Scroll, Text, View, signal } from "nsh";
 import { Button, Input, Popover, Select, Switch, Tab, Tabs } from "nsh/base";
 import { t } from "nsh/i18n";
 import { DEFAULT_SETTINGS } from "../api/chrono";
-import type { Settings } from "../api/chrono";
+import type { NotificationChannel, Settings } from "../api/chrono";
 import type { JSX } from "nsh";
 import {
+  deleteNotificationChannel,
   env,
   exitSettings,
   models,
+  notificationChannels,
+  openCreateNotificationChannel,
+  openEditNotificationChannel,
   palette,
   refreshModels,
   refreshingModels,
   resolvedScheme,
   settings,
+  testNotificationChannel,
+  toggleNotificationChannel,
   updateSettings,
 } from "../state/appStore";
 import type { Palette, ThemePreference } from "../theme/tokens";
@@ -252,8 +258,50 @@ function ModelPicker() {
   );
 }
 
+function channelHint(channel: NotificationChannel): string {
+  const parts: string[] = [];
+  if (channel.hasSecret && channel.secretPreview.length > 0) {
+    parts.push(t("notificationSecretHint", { preview: channel.secretPreview }));
+  }
+  if (channel.kind === "discord_webhook" && channel.threadId.length > 0) {
+    parts.push(t("notificationThreadHint", { id: channel.threadId }));
+  }
+  if (channel.kind === "discord_bot" && channel.defaultChannelId.length > 0) {
+    parts.push(t("notificationChannelHint", { id: channel.defaultChannelId }));
+  }
+  if (channel.kind === "telegram_bot" && channel.defaultChatId.length > 0) {
+    parts.push(t("notificationTelegramChatHint", { id: channel.defaultChatId }));
+  }
+  return parts.join(" · ");
+}
+
 export default function SettingsView() {
   const enterMotion = createPageEnterMotion();
+  const confirmingDeleteId = signal<string | null>(null);
+  const deletingId = signal<string | null>(null);
+  const testingId = signal<string | null>(null);
+
+  async function runTest(channel: NotificationChannel): Promise<void> {
+    if (testingId() !== null) return;
+    testingId.set(channel.id);
+    try {
+      await testNotificationChannel(channel.id);
+    } finally {
+      testingId.set(null);
+    }
+  }
+
+  async function confirmDelete(channel: NotificationChannel): Promise<void> {
+    if (deletingId() !== null) return;
+    deletingId.set(channel.id);
+    try {
+      const deleted = await deleteNotificationChannel(channel);
+      if (deleted) confirmingDeleteId.set(null);
+    } finally {
+      deletingId.set(null);
+    }
+  }
+
   return (
     <View testID="settings-view" style={{ flex: 1, ...enterMotion.style }}>
       {/* The fixed top bar: the pure-icon way back, then the page heading.
@@ -427,6 +475,137 @@ export default function SettingsView() {
               }}
             />
           </Row>
+        </Section>
+
+        <Section title={t("settingsNotifications")}>
+          <If when={notificationChannels().length === 0}>
+            <View testID="notification-empty" style={notificationEmptyStyle()}>
+              <Text style={notificationEmptyTextStyle()}>{t("notificationEmpty")}</Text>
+            </View>
+          </If>
+          <If when={notificationChannels().length > 0}>
+            <Each of={notificationChannels()} key={(channel) => channel.id}>
+              {(channel, index) => {
+                const confirming = () => confirmingDeleteId() === channel().id;
+                return (
+                  <View>
+                    <View
+                      testID={`notification-channel-${channel().id}`}
+                      style={notificationRowStyle()}
+                    >
+                      <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                        <View style={channelTitleRowStyle()}>
+                          <Text style={channelNameStyle()}>
+                            {channel().name}
+                          </Text>
+                          <Badge
+                            label={
+                              channel().kind === "discord_bot"
+                                ? t("notificationKindBot")
+                                : channel().kind === "telegram_bot"
+                                  ? t("notificationKindTelegram")
+                                  : t("notificationKindWebhook")
+                            }
+                            soft={palette().infoSoft}
+                            text={palette().infoText}
+                          />
+                        </View>
+                        <If when={!confirming()}>
+                          <Text style={channelHintStyle()}>
+                            {channelHint(channel())}
+                          </Text>
+                        </If>
+                        <If when={confirming()}>
+                          <View testID={`notification-delete-confirm-${channel().id}`} style={{ gap: 3 }}>
+                            <Text style={deleteConfirmTitleStyle()}>
+                              {t("notificationDeleteConfirmTitle", { name: channel().name })}
+                            </Text>
+                            <Text style={channelHintStyle()}>
+                              {t("notificationDeleteConfirmDesc")}
+                            </Text>
+                          </View>
+                        </If>
+                      </View>
+
+                      <View style={channelActionsStyle()}>
+                        <If when={!confirming()}>
+                          <Switch
+                            testID={`notification-switch-${channel().id}`}
+                            checked={channel().enabled}
+                            accessibilityLabel={t("notificationEnabled")}
+                            onChange={(event) => {
+                              void toggleNotificationChannel(channel(), event.checked);
+                            }}
+                            trackStyle={switchTrackStyle(channel().enabled)}
+                            thumbStyle={switchThumbStyle(channel().enabled)}
+                          />
+                          <SmallButton
+                            testID={`notification-test-${channel().id}`}
+                            label={
+                              testingId() === channel().id
+                                ? t("notificationTesting")
+                                : t("notificationTest")
+                            }
+                            disabled={testingId() !== null}
+                            onPress={() => {
+                              void runTest(channel());
+                            }}
+                          />
+                          <SmallButton
+                            testID={`notification-edit-${channel().id}`}
+                            label={t("notificationEdit")}
+                            onPress={() => openEditNotificationChannel(channel())}
+                          />
+                          <SmallButton
+                            testID={`notification-delete-${channel().id}`}
+                            label={t("notificationDelete")}
+                            danger
+                            onPress={() => confirmingDeleteId.set(channel().id)}
+                          />
+                        </If>
+                        <If when={confirming()}>
+                          <SmallButton
+                            testID={`notification-delete-cancel-${channel().id}`}
+                            label={t("notificationCancel")}
+                            disabled={deletingId() !== null}
+                            onPress={() => confirmingDeleteId.set(null)}
+                          />
+                          <SmallButton
+                            testID={`notification-delete-confirm-action-${channel().id}`}
+                            label={
+                              deletingId() === channel().id
+                                ? t("notificationDeleting")
+                                : t("notificationDeleteConfirmAction")
+                            }
+                            danger
+                            disabled={deletingId() !== null}
+                            onPress={() => {
+                              void confirmDelete(channel());
+                            }}
+                          />
+                        </If>
+                      </View>
+                    </View>
+                    <If when={index() + 1 < notificationChannels().length}>
+                      <View style={insetDividerStyle()} />
+                    </If>
+                  </View>
+                );
+              }}
+            </Each>
+          </If>
+          <View style={insetDividerStyle()} />
+          <View style={addChannelRowStyle()}>
+            <Button
+              testID="notification-add-button"
+              accessibilityLabel={t("notificationAdd")}
+              onPress={openCreateNotificationChannel}
+              style={addChannelButtonStyle()}
+              hoverStyle={{ backgroundColor: palette().cardHover }}
+            >
+              <Text style={addChannelTextStyle()}>{t("notificationAdd")}</Text>
+            </Button>
+          </View>
         </Section>
       </Scroll>
     </View>
@@ -667,6 +846,160 @@ function Badge(props: { label: string; soft: string; text: string }) {
       </Text>
     </View>
   );
+}
+
+function SmallButton(props: {
+  testID: string;
+  label: string;
+  disabled?: boolean;
+  danger?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Button
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      disabled={props.disabled ?? false}
+      onPress={props.onPress}
+      style={{
+        height: 26,
+        paddingHorizontal: 8,
+        paddingVertical: 0,
+        borderRadius: radii.control,
+        borderWidth: 1,
+        borderColor: props.danger ? "#D9777740" : palette().border,
+        backgroundColor: props.danger ? "#D977771A" : palette().well,
+        alignItems: "center",
+        justifyContent: "center",
+        flexShrink: 0,
+      }}
+      hoverStyle={{
+        backgroundColor: props.danger ? "#D977772E" : palette().cardHover,
+      }}
+      disabledStyle={{ opacity: 0.5 }}
+    >
+      <Text
+        style={{
+          fontSize: typography.caption,
+          lineHeight: lineHeights.caption,
+          fontWeight: 550,
+          color: props.danger ? "#D97777" : palette().textSecondary,
+          numberOfLines: 1,
+        }}
+      >
+        {props.label}
+      </Text>
+    </Button>
+  );
+}
+
+function insetDividerStyle() {
+  return {
+    height: 1,
+    marginLeft: 12,
+    marginRight: 12,
+    backgroundColor: palette().divider,
+  };
+}
+
+function notificationEmptyStyle() {
+  return {
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+  };
+}
+
+function notificationEmptyTextStyle() {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().textTertiary,
+  };
+}
+
+function notificationRowStyle() {
+  return {
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    justifyContent: "space-between" as const,
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  };
+}
+
+function channelTitleRowStyle() {
+  return {
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    gap: 8,
+    minWidth: 0,
+  };
+}
+
+function channelNameStyle() {
+  return {
+    flexShrink: 1,
+    fontSize: typography.body,
+    lineHeight: lineHeights.body,
+    fontWeight: 500,
+    color: palette().textPrimary,
+    numberOfLines: 1,
+  };
+}
+
+function channelHintStyle() {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().textTertiary,
+    numberOfLines: 1,
+  };
+}
+
+function deleteConfirmTitleStyle() {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontWeight: 550,
+    color: palette().textPrimary,
+  };
+}
+
+function channelActionsStyle() {
+  return {
+    flexShrink: 0,
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    gap: 6,
+  };
+}
+
+function addChannelRowStyle() {
+  return {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  };
+}
+
+function addChannelButtonStyle() {
+  return {
+    alignSelf: "flex-start" as const,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    borderRadius: radii.control,
+    backgroundColor: "transparent",
+  };
+}
+
+function addChannelTextStyle() {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontWeight: 550,
+    color: palette().accentText,
+    numberOfLines: 1,
+  };
 }
 
 function popupStyle(p: Palette) {
