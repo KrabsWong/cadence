@@ -305,6 +305,8 @@ pub mod setting_key {
     pub const HIDE_ON_CLOSE: &str = "hide_on_close";
     pub const WEBHOOK_GLOBAL_ENABLED: &str = "webhook_global_enabled";
     pub const WEBHOOK_PORT: &str = "webhook_port";
+    pub const AUTO_DOWNLOAD_UPDATES: &str = "auto_download_updates";
+    pub const INSTALL_UPDATES_ON_QUIT: &str = "install_updates_on_quit";
 }
 
 const SCHEMA: &str = r#"
@@ -402,6 +404,10 @@ pub struct Settings {
     pub webhook_global_enabled: bool,
     /// The port the local trigger service listens on.
     pub webhook_port: u16,
+    /// Whether a found update downloads automatically in the background.
+    pub auto_download_updates: bool,
+    /// Whether a downloaded update installs when Cadence quits.
+    pub install_updates_on_quit: bool,
 }
 
 impl Default for Settings {
@@ -414,6 +420,8 @@ impl Default for Settings {
             hide_on_close: true,
             webhook_global_enabled: true,
             webhook_port: DEFAULT_WEBHOOK_PORT,
+            auto_download_updates: true,
+            install_updates_on_quit: true,
         }
     }
 }
@@ -436,6 +444,10 @@ pub struct SettingsPatch {
     pub webhook_global_enabled: Option<bool>,
     /// The local trigger service port.
     pub webhook_port: Option<u16>,
+    /// Whether a found update downloads automatically.
+    pub auto_download_updates: Option<bool>,
+    /// Whether a downloaded update installs when Cadence quits.
+    pub install_updates_on_quit: Option<bool>,
 }
 
 /// A task, as the UI lists it.
@@ -738,6 +750,12 @@ impl Db {
         }
         if let Some(value) = patch.webhook_port {
             write(setting_key::WEBHOOK_PORT, value.to_string())?;
+        }
+        if let Some(value) = patch.auto_download_updates {
+            write(setting_key::AUTO_DOWNLOAD_UPDATES, value.to_string())?;
+        }
+        if let Some(value) = patch.install_updates_on_quit {
+            write(setting_key::INSTALL_UPDATES_ON_QUIT, value.to_string())?;
         }
 
         self.get_settings()
@@ -1595,6 +1613,14 @@ fn apply_setting(settings: &mut Settings, key: &str, value: &str) {
                 }
             }
         }
+        setting_key::AUTO_DOWNLOAD_UPDATES => {
+            settings.auto_download_updates =
+                parse_bool(value, settings.auto_download_updates);
+        }
+        setting_key::INSTALL_UPDATES_ON_QUIT => {
+            settings.install_updates_on_quit =
+                parse_bool(value, settings.install_updates_on_quit);
+        }
         _ => {}
     }
 }
@@ -2181,9 +2207,11 @@ mod tests {
         assert_eq!(defaults, Settings::default());
         assert_eq!(defaults.locale, "zh-CN");
         assert_eq!(defaults.webhook_port, DEFAULT_WEBHOOK_PORT);
+        assert!(defaults.auto_download_updates);
+        assert!(defaults.install_updates_on_quit);
 
         let patch = parse_settings_patch(
-            r#"{"locale":"en","theme":"light","webhookPort":19821,"hideOnClose":false}"#,
+            r#"{"locale":"en","theme":"light","webhookPort":19821,"hideOnClose":false,"autoDownloadUpdates":false,"installUpdatesOnQuit":false}"#,
         )
         .unwrap();
         let updated = db.update_settings(&patch).unwrap();
@@ -2191,6 +2219,8 @@ mod tests {
         assert_eq!(updated.theme, "light");
         assert_eq!(updated.webhook_port, 19821);
         assert!(!updated.hide_on_close);
+        assert!(!updated.auto_download_updates);
+        assert!(!updated.install_updates_on_quit);
         // Untouched fields keep their values.
         assert_eq!(updated.opencode_model, Settings::default().opencode_model);
         assert!(updated.browser_boost_enabled);
@@ -2205,6 +2235,29 @@ mod tests {
         assert_eq!(settings.locale, "en");
         assert_eq!(settings.opencode_model, "opencode-go/glm-9");
         assert_eq!(settings.webhook_port, 19821);
+        assert!(!settings.auto_download_updates);
+        assert!(!settings.install_updates_on_quit);
+    }
+
+    #[test]
+    fn update_preference_settings_can_be_toggled_back_on() {
+        let (_dir, db) = open_temp("settings-updates");
+        let off = parse_settings_patch(
+            r#"{"autoDownloadUpdates":false,"installUpdatesOnQuit":false}"#,
+        )
+        .unwrap();
+        let settings = db.update_settings(&off).unwrap();
+        assert!(!settings.auto_download_updates);
+        assert!(!settings.install_updates_on_quit);
+
+        let on = parse_settings_patch(
+            r#"{"autoDownloadUpdates":true,"installUpdatesOnQuit":true}"#,
+        )
+        .unwrap();
+        let settings = db.update_settings(&on).unwrap();
+        assert!(settings.auto_download_updates);
+        assert!(settings.install_updates_on_quit);
+        assert_eq!(settings.locale, "zh-CN");
     }
 
     #[test]

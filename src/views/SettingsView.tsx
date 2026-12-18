@@ -9,9 +9,13 @@
 
 import { Image, Scroll, Text, View, signal } from "nsh";
 import type { ImageAsset, ImageStyle } from "nsh";
-import { Button, Input, Popover, Select, Switch, Tab, Tabs, Tooltip } from "nsh/base";
+import { Button, Input, Popover, Progress, Select, Switch, Tab, Tabs, Tooltip } from "nsh/base";
 import { t } from "nsh/i18n";
+import appIcon from "../../assets/icon.png";
 import sendIcon from "../../assets/send.svg";
+import updateCheckIcon from "../../assets/update-check.svg";
+import updateDownIcon from "../../assets/update-down.svg";
+import { appVersionLabel } from "../appMeta";
 import { DEFAULT_SETTINGS } from "../api/chrono";
 import type { NotificationChannel, Settings } from "../api/chrono";
 import type { JSX } from "nsh";
@@ -34,6 +38,21 @@ import {
 } from "../state/appStore";
 import type { Palette, ThemePreference } from "../theme/tokens";
 import { lineHeights, radii, typography } from "../theme/tokens";
+import {
+  armInstallOnQuitIfReady,
+  availableUpdate,
+  cancelUpdateDownload,
+  checkForUpdatesInteractive,
+  downloadProgress,
+  formatBytes,
+  installOnQuitArmed,
+  installUpdateNow,
+  lastCheckedAt,
+  startDownloadUpdate,
+  updateError,
+  updatePhase,
+  versionLabel,
+} from "../updater";
 import { createPageEnterMotion } from "./pageMotion";
 import { switchThumbStyle, switchTrackStyle } from "./switchStyle";
 import TitleTooltip from "./TitleTooltip";
@@ -399,6 +418,8 @@ export default function SettingsView() {
           </Row>
         </Section>
 
+        <UpdateSection />
+
         <Section title={t("settingsEngine")}>
           <Row
             title={t("settingsStatus")}
@@ -633,9 +654,9 @@ export default function SettingsView() {
 /* Pieces                                                              */
 /* ------------------------------------------------------------------ */
 
-function Section(props: { title: string; children?: JSX.Element }) {
+function Section(props: { title: string; testID?: string; children?: JSX.Element }) {
   return (
-    <View>
+    <View testID={props.testID}>
       <Text
         style={{
           marginBottom: 8,
@@ -662,6 +683,448 @@ function Section(props: { title: string; children?: JSX.Element }) {
       </View>
     </View>
   );
+}
+
+function relativeCheckedTime(timestamp: number | null): string {
+  if (timestamp === null) return t("updateLastCheckedJustNow");
+  const elapsed = Math.max(0, Date.now() - timestamp);
+  const minutes = Math.floor(elapsed / 60_000);
+  if (minutes < 1) return t("updateLastCheckedJustNow");
+  if (minutes < 60) return t("updateLastCheckedMinutes", { minutes });
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return t("updateLastCheckedHours", { hours });
+  const days = Math.floor(hours / 24);
+  return t("updateLastCheckedDays", { days });
+}
+
+function formatProgressBytes(received: number, total: number): string {
+  const totalText = formatBytes(total);
+  const unit = totalText.split(" ").pop() ?? "MB";
+  if (unit === "GB") {
+    return `${(received / 1024 ** 3).toFixed(1)} / ${totalText}`;
+  }
+  if (unit === "MB") {
+    return `${(received / 1024 ** 2).toFixed(1)} / ${totalText}`;
+  }
+  if (unit === "KB") {
+    const kb = received / 1024;
+    const text = kb >= 100 ? Math.round(kb).toString() : kb.toFixed(1);
+    return `${text} / ${totalText}`;
+  }
+  return `${Math.round(received).toString()} / ${totalText}`;
+}
+
+function downloadStatusText(): string {
+  const progress = downloadProgress();
+  if (progress.percent === null) {
+    return progress.received > 0
+      ? formatBytes(progress.received)
+      : t("updateDownloadPreparing");
+  }
+  if (progress.total !== null && progress.total > 0) {
+    return `${progress.percent}% · ${formatProgressBytes(progress.received, progress.total)}`;
+  }
+  return `${progress.percent}%`;
+}
+
+function updateStatusTitle(): string {
+  const phase = updatePhase();
+  const version = versionLabel(availableUpdate()?.version ?? "");
+  switch (phase) {
+    case "idle":
+      return t("updateStatusIdleTitle");
+    case "checking":
+      return t("updateStatusCheckingTitle");
+    case "up-to-date":
+      return t("updateStatusUpToDateTitle");
+    case "available":
+      return t("updateStatusAvailableTitle", { version });
+    case "downloading":
+      return t("updateStatusDownloadingTitle", { version });
+    case "ready":
+      return t("updateStatusReadyTitle", { version });
+    case "restarting":
+      return t("updateStatusRestartingTitle");
+    case "error":
+      return t("updateStatusErrorTitle");
+  }
+}
+
+function updateStatusSubtitle(): string {
+  const phase = updatePhase();
+  const version = appVersionLabel();
+  switch (phase) {
+    case "idle":
+      return t("updateStatusIdleSubtitle", { version });
+    case "checking":
+      return lastCheckedAt() !== null
+        ? relativeCheckedTime(lastCheckedAt())
+        : t("updateStatusCheckingSubtitle");
+    case "up-to-date":
+      return lastCheckedAt() !== null
+        ? t("updateStatusUpToDateCheckedSubtitle", {
+            version,
+            checked: relativeCheckedTime(lastCheckedAt()),
+          })
+        : t("updateStatusUpToDateSubtitle", { version });
+    case "available":
+      return availableUpdate()?.canInstall === false
+        ? t("updateStatusAvailableManualSubtitle")
+        : t("updateStatusAvailableSubtitle");
+    case "downloading":
+      return downloadStatusText();
+    case "ready":
+      return installOnQuitArmed()
+        ? t("updateStatusReadyArmedSubtitle")
+        : t("updateStatusReadySubtitle");
+    case "restarting":
+      return t("updateStatusRestartingSubtitle");
+    case "error":
+      return updateError() ?? t("updateStatusErrorFallback");
+  }
+}
+
+function updateBadgeBackground(): string {
+  const phase = updatePhase();
+  if (
+    phase === "ready" ||
+    phase === "restarting" ||
+    phase === "available" ||
+    phase === "downloading"
+  ) {
+    return palette().accent;
+  }
+  if (phase === "checking") return palette().accentSoft;
+  return palette().well;
+}
+
+function updateBadgeIcon(): ImageAsset | null {
+  const phase = updatePhase();
+  if (phase === "ready" || phase === "restarting" || phase === "up-to-date") {
+    return updateCheckIcon;
+  }
+  if (phase === "available" || phase === "downloading") return updateDownIcon;
+  return null;
+}
+
+function updateBadgeGlyph(): string {
+  const phase = updatePhase();
+  if (phase === "checking") return "…";
+  return "•";
+}
+
+function updateBadgeTextColor(): string {
+  const phase = updatePhase();
+  if (
+    phase === "ready" ||
+    phase === "restarting" ||
+    phase === "available" ||
+    phase === "downloading"
+  ) {
+    return "#FFFFFF";
+  }
+  if (phase === "checking") return palette().accentText;
+  return palette().textTertiary;
+}
+
+function UpdateSection() {
+  return (
+    <Section title={t("settingsUpdates")} testID="settings-update-section">
+      <View testID="settings-update-status-row" style={updateStatusRowStyle()}>
+        <View
+          style={{
+            width: 36,
+            height: 36,
+            flexShrink: 0,
+            position: "relative",
+          }}
+        >
+          <Image
+            src={appIcon}
+            style={{ width: 36, height: 36, borderRadius: 8 }}
+          />
+          <View
+            style={{
+              position: "absolute",
+              right: -2,
+              bottom: -2,
+              width: 16,
+              height: 16,
+              borderRadius: 8,
+              borderWidth: 2,
+              borderColor: palette().card,
+              backgroundColor: updateBadgeBackground(),
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <If
+              when={updateBadgeIcon() !== null}
+              else={
+                <Text
+                  style={{
+                    fontSize: 9,
+                    lineHeight: 12,
+                    fontWeight: 700,
+                    color: updateBadgeTextColor(),
+                  }}
+                >
+                  {updateBadgeGlyph()}
+                </Text>
+              }
+            >
+              <Image
+                src={updateBadgeIcon() ?? updateCheckIcon}
+                style={{
+                  width: 9,
+                  height: 9,
+                  tintColor: updateBadgeTextColor(),
+                }}
+              />
+            </If>
+          </View>
+        </View>
+        <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+          <Text style={updateStatusTitleStyle()}>{updateStatusTitle()}</Text>
+          <Text style={updateStatusSubtitleStyle()}>{updateStatusSubtitle()}</Text>
+          <If when={updatePhase() === "downloading"}>
+            <Progress
+              testID="update-progress-bar"
+              value={downloadProgress().percent ?? 0}
+              indeterminate={downloadProgress().percent === null}
+              accessibilityLabel={t("updateProgressLabel")}
+              style={{ width: "100%", marginTop: 4 }}
+              trackStyle={{
+                height: 4,
+                borderRadius: 2,
+                backgroundColor: palette().well,
+              }}
+              indicatorStyle={{
+                height: 4,
+                borderRadius: 2,
+                backgroundColor: palette().accent,
+              }}
+            />
+          </If>
+        </View>
+        <View style={{ flexShrink: 0 }}>
+          <UpdateActionControl />
+        </View>
+      </View>
+      <View style={insetDividerStyle()} />
+      <Row
+        title={t("settingsAutoDownloadUpdates")}
+        description={t("settingsAutoDownloadUpdatesDesc")}
+      >
+        <Toggle
+          testID="settings-auto-download-switch"
+          label={t("settingsAutoDownloadUpdates")}
+          checked={currentSettings().autoDownloadUpdates}
+          onChange={(checked) => {
+            void updateSettings({ autoDownloadUpdates: checked });
+          }}
+        />
+      </Row>
+      <View style={insetDividerStyle()} />
+      <Row
+        title={t("settingsInstallOnQuit")}
+        description={t("settingsInstallOnQuitDesc")}
+      >
+        <Toggle
+          testID="settings-install-on-quit-switch"
+          label={t("settingsInstallOnQuit")}
+          checked={currentSettings().installUpdatesOnQuit}
+          onChange={(checked) => {
+            void updateSettings({ installUpdatesOnQuit: checked }).then(() => {
+              if (checked) void armInstallOnQuitIfReady();
+            });
+          }}
+        />
+      </Row>
+    </Section>
+  );
+}
+
+function UpdateActionControl() {
+  // Every signal read lives inside JSX expressions here: nsh re-runs those
+  // bindings on change, while a component body itself runs only on mount.
+  return (
+    <View style={{ flexShrink: 0 }}>
+      <If when={updatePhase() === "checking"}>
+        <UpdateActionButton
+          testID="update-check-button"
+          label={t("updateChecking")}
+          variant="secondary"
+          busy
+          disabled
+          onPress={() => {}}
+        />
+      </If>
+      <If when={updatePhase() === "downloading"}>
+        <UpdateActionButton
+          testID="update-cancel-button"
+          label={t("updateCancel")}
+          variant="quiet"
+          onPress={cancelUpdateDownload}
+        />
+      </If>
+      <If when={updatePhase() === "available"}>
+        <UpdateActionButton
+          testID="update-download-button"
+          label={
+            availableUpdate()?.canInstall === false
+              ? t("updateOpenRelease")
+              : t("updateDownload")
+          }
+          variant="secondary"
+          onPress={() => {
+            const update = availableUpdate();
+            if (update === null) return;
+            if (update.canInstall) {
+              void startDownloadUpdate();
+            } else {
+              void installUpdateNow();
+            }
+          }}
+        />
+      </If>
+      <If when={updatePhase() === "ready" || updatePhase() === "restarting"}>
+        <UpdateActionButton
+          testID="update-restart-button"
+          label={t("updateRestartNow")}
+          variant="primary"
+          busy={updatePhase() === "restarting"}
+          disabled={updatePhase() === "restarting"}
+          onPress={() => {
+            void installUpdateNow();
+          }}
+        />
+      </If>
+      <If
+        when={
+          updatePhase() === "idle" ||
+          updatePhase() === "up-to-date" ||
+          updatePhase() === "error"
+        }
+      >
+        <UpdateActionButton
+          testID="update-check-button"
+          label={t("updateCheckNow")}
+          variant="secondary"
+          onPress={() => {
+            void checkForUpdatesInteractive();
+          }}
+        />
+      </If>
+    </View>
+  );
+}
+
+function UpdateActionButton(props: {
+  testID: string;
+  label: string;
+  variant: "primary" | "secondary" | "quiet";
+  busy?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Button
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      busy={props.busy ?? false}
+      disabled={props.disabled ?? false}
+      onPress={props.onPress}
+      style={updateButtonStyle(props.variant)}
+      hoverStyle={
+        props.variant === "primary"
+          ? {
+              backgroundColor:
+                resolvedScheme() === "light" ? "#327A5E" : "#58AD8B",
+            }
+          : { backgroundColor: palette().cardHover }
+      }
+      disabledStyle={{ opacity: 0.55 }}
+    >
+      <Text style={updateButtonTextStyle(props.variant)}>{props.label}</Text>
+    </Button>
+  );
+}
+
+function updateStatusRowStyle() {
+  return {
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  };
+}
+
+function updateStatusTitleStyle() {
+  return {
+    fontSize: typography.body,
+    lineHeight: lineHeights.body,
+    fontWeight: 550,
+    color: palette().textPrimary,
+    numberOfLines: 1,
+  };
+}
+
+function updateStatusSubtitleStyle() {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().textTertiary,
+    numberOfLines: 1,
+  };
+}
+
+function updateButtonStyle(variant: "primary" | "secondary" | "quiet") {
+  if (variant === "primary") {
+    return {
+      height: 28,
+      paddingHorizontal: 14,
+      paddingVertical: 0,
+      borderRadius: radii.pill,
+      backgroundColor: palette().accent,
+      alignItems: "center" as const,
+      justifyContent: "center" as const,
+      flexShrink: 0,
+    };
+  }
+  if (variant === "quiet") {
+    return {
+      height: 28,
+      paddingHorizontal: 8,
+      paddingVertical: 0,
+      borderRadius: radii.pill,
+      backgroundColor: "transparent",
+      alignItems: "center" as const,
+      justifyContent: "center" as const,
+      flexShrink: 0,
+    };
+  }
+  return {
+    height: 28,
+    paddingHorizontal: 12,
+    paddingVertical: 0,
+    borderRadius: radii.pill,
+    backgroundColor: palette().well,
+    alignItems: "center" as const,
+    justifyContent: "center" as const,
+    flexShrink: 0,
+  };
+}
+
+function updateButtonTextStyle(variant: "primary" | "secondary" | "quiet") {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontWeight: variant === "primary" ? 600 : 500,
+    color: variant === "primary" ? "#FFFFFF" : palette().textSecondary,
+    numberOfLines: 1,
+  };
 }
 
 /** One row in a group: regular height and air, never a rule between rows. */
@@ -824,6 +1287,7 @@ function Segment(props: { value: ThemePreference; label: string }) {
 }
 
 function Toggle(props: {
+  testID?: string;
   label: string;
   checked: boolean;
   disabled?: boolean;
@@ -831,6 +1295,7 @@ function Toggle(props: {
 }) {
   return (
     <Switch
+      testID={props.testID}
       checked={props.checked}
       disabled={props.disabled ?? false}
       accessibilityLabel={props.label}

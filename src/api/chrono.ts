@@ -41,6 +41,8 @@ export interface Settings {
   hideOnClose: boolean;
   webhookGlobalEnabled: boolean;
   webhookPort: number;
+  autoDownloadUpdates: boolean;
+  installUpdatesOnQuit: boolean;
   /** Present only when the read failed and the defaults came back instead. */
   errorMessage?: string;
 }
@@ -54,6 +56,8 @@ export interface SettingsPatch {
   hideOnClose?: boolean;
   webhookGlobalEnabled?: boolean;
   webhookPort?: number;
+  autoDownloadUpdates?: boolean;
+  installUpdatesOnQuit?: boolean;
 }
 
 /** What Cadence shows before anything was saved (mirrors `Settings::default`). */
@@ -65,6 +69,8 @@ export const DEFAULT_SETTINGS: Settings = {
   hideOnClose: true,
   webhookGlobalEnabled: true,
   webhookPort: 19820,
+  autoDownloadUpdates: true,
+  installUpdatesOnQuit: true,
 };
 
 /* ------------------------------------------------------------------ */

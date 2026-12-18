@@ -250,6 +250,27 @@ function launch(
     webhookGlobalEnabled?: boolean;
     /** What closing the main window does: hide it (true) or quit. */
     hideOnClose?: boolean;
+    /** Whether found updates start downloading automatically. */
+    autoDownloadUpdates?: boolean;
+    /** Whether a downloaded update installs when the app quits. */
+    installUpdatesOnQuit?: boolean;
+    /** Overrides for the `nsh/updater` stand-in; `shellInfo` is a sync value. */
+    updater?: {
+      shellInfo?:
+        | {
+            version?: string | null;
+            build?: number | null;
+            nshVersion: string;
+            packages: boolean;
+          }
+        | ((...args: any[]) => unknown);
+      checkForUpdate?: (...args: any[]) => unknown;
+      downloadUpdate?: (...args: any[]) => unknown;
+      installAndRestart?: (...args: any[]) => unknown;
+      installOnQuit?: (...args: any[]) => unknown;
+    };
+    /** Receives every settings patch the mock core persists. */
+    onSettingsPatch?: (patch: Record<string, unknown>) => void;
     /** Keeps the plan job running until the test releases it. */
     holdIntent?: { running: () => boolean };
     /** Notification channels the store starts with. */
@@ -269,6 +290,8 @@ function launch(
     hideOnClose: options.hideOnClose ?? true,
     webhookGlobalEnabled: options.webhookGlobalEnabled ?? true,
     webhookPort: 19820,
+    autoDownloadUpdates: options.autoDownloadUpdates ?? true,
+    installUpdatesOnQuit: options.installUpdatesOnQuit ?? true,
   };
 
 
@@ -401,6 +424,18 @@ function launch(
           applicationMenu = items as CapturedMenuItem[] | null;
         },
       },
+      "nsh/updater": {
+        shellInfo: options.updater?.shellInfo ?? {
+          version: null,
+          build: null,
+          nshVersion: "0.10.0",
+          packages: false,
+        },
+        checkForUpdate: options.updater?.checkForUpdate ?? (() => null),
+        downloadUpdate: options.updater?.downloadUpdate ?? (() => undefined),
+        installAndRestart: options.updater?.installAndRestart ?? (() => undefined),
+        installOnQuit: options.updater?.installOnQuit ?? (() => undefined),
+      },
       "chrono-native": {
         "ChronoCore.initRuntime": () =>
           JSON.stringify({ ok: true, webhookPort: 19820, dbPath: "/tmp/chrono-test.db" }),
@@ -418,7 +453,9 @@ function launch(
           }),
         "ChronoCore.getSettings": () => JSON.stringify(stored),
         "ChronoCore.updateSettings": (patchJson: string) => {
-          stored = { ...stored, ...(JSON.parse(patchJson) as Record<string, unknown>) };
+          const patch = JSON.parse(patchJson) as Record<string, unknown>;
+          stored = { ...stored, ...patch };
+          options.onSettingsPatch?.(patch);
           return JSON.stringify(stored);
         },
         "ChronoCore.listTasks": () => JSON.stringify({ ok: true, tasks: createdTasks }),
@@ -2199,8 +2236,8 @@ test("opens the settings view from the title bar gear", async () => {
   expect(texts).toContain("默认模型");
   expect(texts).toContain("关闭窗口时留在顶部菜单栏");
 
-  // Updates and About left the view: the app menu owns them now.
-  expect(app.shows("id:settings-check-update-row")).toBe(false);
+  // Updates live in their own Settings section; About stays in the app menu.
+  expect(app.shows("id:settings-update-section")).toBe(true);
   expect(app.shows("id:settings-about-row")).toBe(false);
 
   // The gear shows its accent-tinted active state while Settings is open.
@@ -3438,4 +3475,243 @@ test("binds a Telegram Bot channel with signed numeric and @channel overrides in
   await app.scroll("id:detail-settings-scroll", 900);
   await app.waitFor("id:task-notification-target-channel-telegram");
   expect(app.value("id:task-notification-target-channel-telegram")).toBe("@team_channel");
+});
+
+const PACKAGED_SHELL = {
+  version: "0.2.1",
+  build: 11,
+  nshVersion: "0.10.0",
+  packages: false,
+};
+
+function availableUpdateInfo(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    version: "0.2.2",
+    notes: "Bug fixes and polish",
+    url: "https://github.com/KrabsWong/cadence/releases/tag/v0.2.2",
+    canInstall: true,
+    shell: false,
+    ...overrides,
+  };
+}
+
+test("packaged updates check on startup, auto-download, and Update Now restarts", async () => {
+  let downloadCalls = 0;
+  let installOnQuitCalls = 0;
+  let installAndRestartCalls = 0;
+  const app = await launch(true, [], [], {
+    updater: {
+      shellInfo: PACKAGED_SHELL,
+      checkForUpdate: () => availableUpdateInfo(),
+      downloadUpdate: () => {
+        downloadCalls += 1;
+      },
+      installOnQuit: () => {
+        installOnQuitCalls += 1;
+      },
+      installAndRestart: () => {
+        installAndRestartCalls += 1;
+      },
+    },
+  });
+  await app.wait(100);
+
+  // The quiet startup check found the update, downloaded it automatically and
+  // armed install-on-quit before the user opened Settings.
+  expect(downloadCalls).toBe(1);
+  expect(installOnQuitCalls).toBe(1);
+  await app.waitFor("id:update-ready-banner");
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  await app.waitUntil(() => app.texts().includes("v0.2.2 已准备就绪"));
+  expect(app.shows("id:settings-update-section")).toBe(true);
+  expect(app.texts()).toContain("退出应用时自动安装。");
+  expect(app.shows("id:update-progress-bar")).toBe(false);
+  expect(app.shows("id:update-restart-button")).toBe(true);
+  expect(app.texts()).toContain("立即重启更新");
+
+  // The floating glass pill sits in the bottom-right corner and offers Update Now.
+  expect(app.viewStyle("id:update-ready-banner")?.backgroundColor).toBeUndefined();
+  expect(app.viewStyle("id:update-ready-banner")?.cornerRadii?.every((r) => r === 999)).toBe(
+    true,
+  );
+  expect(app.viewStyle("id:update-ready-banner")?.boxShadow?.[0]?.color).toBe("#00000048");
+  expect(app.spanStyle("id:update-banner-action >> text:立即更新").color).toBe("#34c759ff");
+  expect(app.shows("id:update-banner-dismiss")).toBe(true);
+  const banner = app.layout("id:update-ready-banner");
+  if (banner === null) throw new Error("the ready update banner did not lay out");
+  expect(banner.x + banner.width).toBeLessThanOrEqual(528 - 16 + 1);
+  expect(banner.y + banner.height).toBeLessThanOrEqual(740 - 16 + 1);
+
+  await app.press("id:update-banner-action");
+  await app.waitUntil(() => installAndRestartCalls === 1);
+  await app.waitUntil(() => app.texts().includes("正在重启…"));
+});
+
+test("update progress bar moves from 0% to 42% to 100% in Settings then ready", async () => {
+  const app = await open("./UpdateHarness.tsx", {
+    platform: "macos",
+    width: 528,
+    height: 740,
+    modules: {
+      "nsh/updater": {
+        shellInfo: PACKAGED_SHELL,
+        checkForUpdate: () => null,
+        downloadUpdate: () => undefined,
+        installAndRestart: () => undefined,
+        installOnQuit: () => undefined,
+      },
+    },
+  });
+  await app.wait(200);
+  await app.press("id:harness-downloading-0");
+  await app.waitFor("id:update-progress-bar");
+  expect(app.texts()).toContain("正在下载 v0.2.2");
+  expect(app.texts()).toContain("0% · 0.0 / 20.0 MB");
+  expect(app.shows("id:update-cancel-button")).toBe(true);
+
+  await app.press("id:harness-downloading-42");
+  await app.waitUntil(() => app.texts().includes("42% · 8.4 / 20.0 MB"));
+
+  await app.press("id:harness-downloading-100");
+  await app.waitUntil(() => app.texts().includes("100% · 20.0 / 20.0 MB"));
+
+  await app.press("id:harness-ready");
+  await app.waitUntil(() => app.texts().includes("v0.2.2 已准备就绪"));
+  expect(app.texts()).toContain("退出应用时自动安装。");
+  expect(app.shows("id:update-progress-bar")).toBe(false);
+  expect(app.shows("id:update-restart-button")).toBe(true);
+  expect(app.texts()).toContain("立即重启更新");
+  expect(app.shows("id:update-ready-banner")).toBe(true);
+});
+
+test("dismissing the green banner keeps Restart to Update in Settings", async () => {
+  let installOnQuitCalls = 0;
+  const app = await launch(true, [], [], {
+    updater: {
+      shellInfo: PACKAGED_SHELL,
+      checkForUpdate: () => availableUpdateInfo(),
+      downloadUpdate: () => undefined,
+      installOnQuit: () => {
+        installOnQuitCalls += 1;
+      },
+      installAndRestart: () => undefined,
+    },
+  });
+  await app.wait(100);
+  await app.waitFor("id:update-ready-banner");
+  expect(installOnQuitCalls).toBe(1);
+
+  await app.press("id:update-banner-dismiss");
+  await app.waitUntil(() => !app.shows("id:update-ready-banner"));
+
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  await app.waitFor("id:update-restart-button");
+  expect(app.shows("id:update-restart-button")).toBe(true);
+  expect(app.texts()).toContain("立即重启更新");
+  expect(app.shows("id:update-ready-banner")).toBe(false);
+});
+
+test("background download on Tasks shows the progress pill then the ready pill", async () => {
+  const app = await open("./UpdateHarness.tsx", {
+    platform: "macos",
+    width: 528,
+    height: 740,
+    modules: {
+      "nsh/updater": {
+        shellInfo: PACKAGED_SHELL,
+        checkForUpdate: () => null,
+        downloadUpdate: () => undefined,
+        installAndRestart: () => undefined,
+        installOnQuit: () => undefined,
+      },
+    },
+  });
+  await app.wait(200);
+
+  await app.press("id:harness-downloading-42");
+  await app.waitFor("id:update-downloading-banner");
+  expect(app.shows("id:update-ready-banner")).toBe(false);
+  expect(app.texts()).toContain("正在下载 v0.2.2 · 42%");
+  expect(app.shows("id:update-downloading-progress")).toBe(true);
+
+  await app.press("id:harness-downloading-100");
+  await app.waitUntil(() => app.texts().includes("正在下载 v0.2.2 · 100%"));
+
+  await app.press("id:harness-ready");
+  await app.waitFor("id:update-ready-banner");
+  expect(app.shows("id:update-downloading-banner")).toBe(false);
+  expect(app.texts()).toContain("立即更新");
+});
+
+test("manual downloads stop at available and update preference switches persist", async () => {
+  const patches: Array<Record<string, unknown>> = [];
+  let downloadCalls = 0;
+  let installOnQuitCalls = 0;
+  const app = await launch(true, [], [], {
+    autoDownloadUpdates: false,
+    installUpdatesOnQuit: true,
+    onSettingsPatch: (patch) => patches.push(patch),
+    updater: {
+      shellInfo: PACKAGED_SHELL,
+      checkForUpdate: () => availableUpdateInfo(),
+      downloadUpdate: () => {
+        downloadCalls += 1;
+      },
+      installOnQuit: () => {
+        installOnQuitCalls += 1;
+      },
+      installAndRestart: () => undefined,
+    },
+  });
+  await app.wait(100);
+
+  await app.waitFor("id:update-available-banner");
+  expect(downloadCalls).toBe(0);
+  expect(app.texts()).toContain("发现新版本 v0.2.2");
+  expect(app.texts()).toContain("下载更新");
+
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  await app.waitFor("id:update-download-button");
+  expect(app.texts()).toContain("发现新版本 v0.2.2");
+  expect(app.accessibility("id:settings-auto-download-switch")?.checked).toBe("false");
+  expect(app.accessibility("id:settings-install-on-quit-switch")?.checked).toBe("true");
+
+  await app.press("id:settings-auto-download-switch");
+  await app.waitUntil(
+    () => app.accessibility("id:settings-auto-download-switch")?.checked === "true",
+  );
+  await app.press("id:settings-install-on-quit-switch");
+  await app.waitUntil(
+    () => app.accessibility("id:settings-install-on-quit-switch")?.checked === "false",
+  );
+  expect(patches).toContainEqual({ autoDownloadUpdates: true });
+  expect(patches).toContainEqual({ installUpdatesOnQuit: false });
+  expect(downloadCalls).toBe(0);
+
+  await app.press("id:update-download-button");
+  await app.waitUntil(() => app.texts().includes("v0.2.2 已准备就绪"));
+  expect(downloadCalls).toBe(1);
+  expect(installOnQuitCalls).toBe(0);
+  expect(app.texts()).toContain("重启应用以完成更新。");
+  expect(app.shows("id:update-restart-button")).toBe(true);
+
+  await app.press("id:settings-install-on-quit-switch");
+  await app.waitUntil(() => app.texts().includes("退出应用时自动安装。"));
+  expect(patches).toContainEqual({ installUpdatesOnQuit: true });
+  expect(installOnQuitCalls).toBe(1);
+});
+
+test("checking for updates in dev mode shows the calm dev toast", async () => {
+  const app = await launch();
+  await app.wait(100);
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  await app.waitFor("id:update-check-button");
+  await app.press("id:update-check-button");
+  await app.waitUntil(() =>
+    app.texts().includes("当前为本地开发运行，安装正式打包版本后支持自动更新"),
+  );
 });

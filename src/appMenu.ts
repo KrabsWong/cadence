@@ -13,26 +13,52 @@ import type { MenuItem } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { appVersionLabel } from "./appMeta";
 import { openAbout, settings } from "./state/appStore";
-import { checkForUpdatesInteractive } from "./updater";
+import {
+  availableUpdate,
+  checkForUpdatesInteractive,
+  installUpdateNow,
+  updatePhase,
+  versionLabel,
+} from "./updater";
 
 /** Installs the app menu and rebuilds it when the interface language changes. */
 export function setupApplicationMenu(): void {
   effect(() => {
     if (!isAvailable || platform.os !== "macos") return;
 
-    // Read the stored settings so a language change re-runs this effect.
+    // Read the stored settings so a language change re-runs this effect, and
+    // follow the updater so the Restart to Update item appears once ready.
     settings();
+    const phase = updatePhase();
+    const update = availableUpdate();
 
     const appSubmenu: MenuItem[] = [
       { label: `${t("aboutMenu")} (${appVersionLabel()})`, onSelect: openAbout },
-      { label: t("checkUpdatesMenu"), onSelect: checkForUpdatesInteractive },
+      {
+        label: t("checkUpdatesMenu"),
+        onSelect: () => {
+          void checkForUpdatesInteractive({ fromMenu: true });
+        },
+      },
+    ];
+    if (phase === "ready" && update !== null) {
+      appSubmenu.push({
+        label: t("restartToUpdateMenu", {
+          version: versionLabel(update.version),
+        }),
+        onSelect: () => {
+          void installUpdateNow();
+        },
+      });
+    }
+    appSubmenu.push(
       { type: "separator" },
       { role: "hide" },
       { role: "hideOthers" },
       { role: "showAll" },
       { type: "separator" },
       { role: "quit" },
-    ];
+    );
 
     const editSubmenu: MenuItem[] = [
       { role: "undo" },

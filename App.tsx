@@ -51,6 +51,7 @@ import PreflightView from "./src/views/PreflightView";
 import SettingsView from "./src/views/SettingsView";
 import TaskDetailView from "./src/views/TaskDetailView";
 import TaskListView from "./src/views/TaskListView";
+import UpdateBanner from "./src/views/UpdateBanner";
 import { createPageEnterMotion } from "./src/views/pageMotion";
 
 function App() {
@@ -300,6 +301,7 @@ function MainCanvas() {
       <EditTaskDialog />
       <NotificationChannelDialog />
       <AboutDialog />
+      <UpdateBanner />
       <ToastLayer />
     </View>
   );
