@@ -443,20 +443,10 @@ function TaskSettingsSheet(props: {
     return [...current, next];
   }
 
-  function toggleChannelBinding(channel: NotificationChannel, enabled: boolean): void {
-    const id = selectedTaskId();
-    if (id === null) return;
-    const next = enabled
-      ? upsertBinding(channel.id, { triggerOn: "always", targetOverride: "" })
-      : taskBindings().filter((binding) => binding.channelId !== channel.id);
-    if (!enabled) {
-      const timer = overrideTimers.get(channel.id);
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        overrideTimers.delete(channel.id);
-      }
-    }
-    void updateTaskNotifications(id, next);
+  /** Only channels already switched on from the task board are configured here. */
+  function boundChannels(): NotificationChannel[] {
+    const ids = new Set(taskBindings().map((binding) => binding.channelId));
+    return notificationChannels().filter((channel) => ids.has(channel.id));
   }
 
   function setBindingTrigger(channelId: string, triggerOn: NotificationTriggerOn): void {
@@ -715,57 +705,58 @@ function TaskSettingsSheet(props: {
             </View>
           </If>
           <If when={notificationChannels().length > 0}>
-            <View testID="task-notification-channels" style={{ gap: 12 }}>
-              <Each of={notificationChannels()} key={(channel) => channel.id}>
-                {(channel) => {
-                  const bound = () => bindingFor(channel().id) !== undefined;
-                  const trigger = () =>
-                    bindingFor(channel().id)?.triggerOn ?? "always";
-                  const targetError = () => targetErrors()[channel().id];
-                  const targetLabel = () =>
-                    channel().kind === "discord_bot"
-                      ? t("taskTargetBotLabel")
-                      : channel().kind === "telegram_bot"
-                        ? t("taskTargetTelegramLabel")
-                        : t("taskTargetWebhookLabel");
-                  const targetPlaceholder = () =>
-                    channel().kind === "discord_bot"
-                      ? t("taskTargetBotPlaceholder")
-                      : channel().kind === "telegram_bot"
-                        ? t("taskTargetTelegramPlaceholder")
-                        : t("taskTargetWebhookPlaceholder");
-                  return (
-                    <View
-                      testID={`task-notification-channel-${channel().id}`}
-                      style={{ gap: 8 }}
-                    >
-                      <View style={triggerRowStyle()}>
-                        <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+            <Text testID="task-notifications-detail-hint" style={sheetHintStyle()}>
+              {t("taskNotificationsDetailHint")}
+            </Text>
+            <If when={boundChannels().length === 0}>
+              <Text testID="task-notifications-none-bound" style={sheetProseStyle()}>
+                {t("taskNotificationsNoneBound")}
+              </Text>
+            </If>
+            <If when={boundChannels().length > 0}>
+              <View testID="task-notification-channels" style={{ gap: 12 }}>
+                <Each of={boundChannels()} key={(channel) => channel.id}>
+                  {(channel) => {
+                    const trigger = () =>
+                      bindingFor(channel().id)?.triggerOn ?? "always";
+                    const targetError = () => targetErrors()[channel().id];
+                    const targetLabel = () =>
+                      channel().kind === "discord_bot"
+                        ? t("taskTargetBotLabel")
+                        : channel().kind === "telegram_bot"
+                          ? t("taskTargetTelegramLabel")
+                          : t("taskTargetWebhookLabel");
+                    const targetPlaceholder = () =>
+                      channel().kind === "discord_bot"
+                        ? t("taskTargetBotPlaceholder")
+                        : channel().kind === "telegram_bot"
+                          ? t("taskTargetTelegramPlaceholder")
+                          : t("taskTargetWebhookPlaceholder");
+                    return (
+                      <View
+                        testID={`task-notification-channel-${channel().id}`}
+                        style={{ gap: 8 }}
+                      >
+                        <View style={{ gap: 3 }}>
                           <Text style={sheetRowTitleStyle()}>
                             {channel().name}
                           </Text>
-                          <Text style={sheetHintStyle()}>
+                          <Text
+                            style={
+                              channel().enabled ? sheetHintStyle() : sheetWarnStyle()
+                            }
+                          >
                             {channel().kind === "discord_bot"
                               ? t("notificationKindBot")
                               : channel().kind === "telegram_bot"
                                 ? t("notificationKindTelegram")
                                 : t("notificationKindWebhook")}
+                            {channel().enabled
+                              ? ""
+                              : ` · ${t("taskNotificationsChannelDisabled")}`}
                           </Text>
                         </View>
-                        <Switch
-                          testID={`task-notification-switch-${channel().id}`}
-                          checked={bound()}
-                          accessibilityLabel={channel().name}
-                          onChange={(event) =>
-                            toggleChannelBinding(channel(), event.checked)
-                          }
-                          style={{ flexShrink: 0 }}
-                          trackStyle={switchTrackStyle(bound())}
-                          thumbStyle={switchThumbStyle(bound())}
-                        />
-                      </View>
 
-                      <If when={bound()}>
                         <View style={{ gap: 6 }}>
                           <Text style={sheetLabelStyle()}>
                             {t("taskNotificationsTriggerLabel")}
@@ -802,12 +793,12 @@ function TaskSettingsSheet(props: {
                             </Text>
                           </If>
                         </View>
-                      </If>
-                    </View>
-                  );
-                }}
-              </Each>
-            </View>
+                      </View>
+                    );
+                  }}
+                </Each>
+              </View>
+            </If>
           </If>
         </SheetSection>
       </Scroll>

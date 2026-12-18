@@ -14,13 +14,20 @@
  * follows the store on its own.
  */
 
-import { Text, View } from "nsh";
-import type { TextStyle, ViewStyle } from "nsh";
-import { Button, Switch } from "nsh/base";
+import { Image, Scroll, Text, View, signal } from "nsh";
+import type { ImageStyle, TextStyle, ViewStyle } from "nsh";
+import { Button, Popover, Switch } from "nsh/base";
 import { t } from "nsh/i18n";
-import type { TaskItem } from "../api/chrono";
+import bellIcon from "../../assets/bell.svg";
+import type {
+  NotificationChannel,
+  NotificationChannelKind,
+  TaskItem,
+  TaskNotificationBinding,
+} from "../api/chrono";
 import {
   askRunTask,
+  notificationChannels,
   openTaskDetail,
   palette,
   runningTaskIds,
@@ -28,6 +35,7 @@ import {
   settings,
   tasks,
   toggleTask,
+  updateTaskNotifications,
 } from "../state/appStore";
 import { lineHeights, radii, typography } from "../theme/tokens";
 import { createPageEnterMotion } from "./pageMotion";
@@ -114,6 +122,12 @@ function openCreate(): void {
   setActiveTab("create");
 }
 
+function channelKindLabel(kind: NotificationChannelKind): string {
+  if (kind === "discord_bot") return t("notificationKindBot");
+  if (kind === "telegram_bot") return t("notificationKindTelegram");
+  return t("notificationKindWebhook");
+}
+
 export default function TaskListView(props?: { animate?: boolean }) {
   // The very first startup stays still; every later arrival on the board,
   // including a switch back from New, fades in over the same short ease-out.
@@ -171,6 +185,35 @@ function TaskCards() {
 }
 
 function TaskCard(props: { task: () => TaskItem }) {
+  const notifyOpen = signal(false);
+
+  function bindings(): TaskNotificationBinding[] {
+    return props.task().notifications ?? [];
+  }
+
+  function isBound(channelId: string): boolean {
+    return bindings().some((binding) => binding.channelId === channelId);
+  }
+
+  /** Only channels that are both bound and live in Settings count on the card. */
+  function hasLiveNotifications(): boolean {
+    const channels = notificationChannels();
+    return bindings().some(
+      (binding) => channels.find((channel) => channel.id === binding.channelId)?.enabled === true,
+    );
+  }
+
+  function setChannelBinding(channel: NotificationChannel, enabled: boolean): void {
+    // A channel turned off in Settings can never be switched back on here.
+    if (enabled && !channel.enabled) return;
+    const current = bindings();
+    if (enabled && isBound(channel.id)) return;
+    const next = enabled
+      ? [...current, { channelId: channel.id, triggerOn: "always" as const, targetOverride: "" }]
+      : current.filter((binding) => binding.channelId !== channel.id);
+    void updateTaskNotifications(props.task().id, next);
+  }
+
   return (
     <View style={cardStyle(props.task().enabled)}>
       <View style={cardTopStyle()}>
@@ -196,6 +239,42 @@ function TaskCard(props: { task: () => TaskItem }) {
             </Text>
           </View>
         </Button>
+
+        <Popover
+          placement="bottom"
+          align="end"
+          offset={6}
+          open={notifyOpen()}
+          onOpenChange={(event) => notifyOpen.set(event.open)}
+          popupStyle={notificationPopupStyle()}
+          trigger={
+            <Button
+              testID={`task-notify-${props.task().id}`}
+              accessibilityLabel={t("taskNotificationsTitle")}
+              accessibilityState={{ expanded: notifyOpen() }}
+              style={notifyButtonStyle(hasLiveNotifications())}
+              hoverStyle={{ backgroundColor: palette().cardHover }}
+            >
+              <Image
+                src={bellIcon}
+                style={notifyIconStyle(hasLiveNotifications())}
+              />
+              <If when={hasLiveNotifications()}>
+                <View testID={`task-notify-dot-${props.task().id}`} style={notifyDotStyle()} />
+              </If>
+            </Button>
+          }
+        >
+          <TaskNotificationPicker
+            taskId={props.task().id}
+            bindings={bindings()}
+            onToggle={setChannelBinding}
+            onOpenSettings={() => {
+              notifyOpen.set(false);
+              setActiveTab("settings");
+            }}
+          />
+        </Popover>
 
         <Button
           testID={`task-run-${props.task().id}`}
@@ -242,6 +321,92 @@ function TaskCard(props: { task: () => TaskItem }) {
           </Text>
         </View>
       </View>
+    </View>
+  );
+}
+
+/** The compact channel picker behind a card's bell: one quiet row per channel. */
+function TaskNotificationPicker(props: {
+  taskId: string;
+  bindings: TaskNotificationBinding[];
+  onToggle: (channel: NotificationChannel, enabled: boolean) => void;
+  onOpenSettings: () => void;
+}) {
+  function boundTo(channel: NotificationChannel): boolean {
+    // A channel disabled in Settings reads as off and cannot be switched on.
+    return channel.enabled && props.bindings.some((binding) => binding.channelId === channel.id);
+  }
+
+  return (
+    <View testID={`task-notification-popover-${props.taskId}`} style={notificationPopoverBodyStyle()}>
+      <View style={notificationPopoverHeadStyle()}>
+        <Text style={notificationPopoverTitleStyle()}>{t("taskNotificationsTitle")}</Text>
+        <Text style={notificationPopoverHintStyle()}>
+          {t("taskNotificationsPickerHint")}
+        </Text>
+      </View>
+      <View style={notificationPopoverDividerStyle()} />
+
+      <If when={notificationChannels().length === 0}>
+        <View
+          testID={`task-notification-empty-${props.taskId}`}
+          style={notificationEmptyStyle()}
+        >
+          <Text style={notificationEmptyTextStyle()}>{t("taskNotificationsEmpty")}</Text>
+          <Button
+            testID={`task-notification-open-settings-${props.taskId}`}
+            accessibilityLabel={t("taskNotificationsOpenSettings")}
+            onPress={props.onOpenSettings}
+            style={notificationSettingsButtonStyle()}
+            hoverStyle={{ backgroundColor: palette().cardHover }}
+          >
+            <Text style={notificationSettingsButtonTextStyle()}>
+              {t("taskNotificationsOpenSettings")}
+            </Text>
+          </Button>
+        </View>
+      </If>
+
+      <If when={notificationChannels().length > 0}>
+        <Scroll
+          style={{ maxHeight: 232 }}
+          contentStyle={{ gap: 1, paddingBottom: 2 }}
+          scrollbar={false}
+        >
+          <Each of={notificationChannels()} key={(channel) => channel.id}>
+            {(channel) => {
+              const live = () => channel().enabled;
+              const checked = () => boundTo(channel());
+              return (
+                <View
+                  testID={`task-notification-row-${props.taskId}-${channel().id}`}
+                  style={notificationChannelRowStyle(live())}
+                >
+                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                    <Text style={notificationChannelNameStyle(live())}>
+                      {channel().name}
+                    </Text>
+                    <Text style={notificationChannelKindStyle(live())}>
+                      {channelKindLabel(channel().kind)}
+                      {live() ? "" : ` · ${t("taskNotificationsChannelDisabled")}`}
+                    </Text>
+                  </View>
+                  <Switch
+                    testID={`task-notification-switch-${props.taskId}-${channel().id}`}
+                    checked={checked()}
+                    disabled={!live()}
+                    accessibilityLabel={channel().name}
+                    onChange={(event) => props.onToggle(channel(), event.checked)}
+                    style={{ flexShrink: 0 }}
+                    trackStyle={switchTrackStyle(checked())}
+                    thumbStyle={switchThumbStyle(checked())}
+                  />
+                </View>
+              );
+            }}
+          </Each>
+        </Scroll>
+      </If>
     </View>
   );
 }
@@ -417,6 +582,171 @@ function runGlyphStyle(enabled: boolean): TextStyle {
     fontSize: 15,
     lineHeight: 20,
     color: enabled ? palette().textSecondary : palette().textTertiary,
+  };
+}
+
+/** The card's notification bell: the same quiet 26-point control as Run,
+ *  tinted with the accent and marked by a small dot when a live channel is on. */
+function notifyButtonStyle(active: boolean): ViewStyle {
+  return {
+    width: 26,
+    height: 26,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radii.control,
+    backgroundColor: "transparent",
+    opacity: active ? 1 : 0.78,
+  };
+}
+
+function notifyIconStyle(active: boolean): ImageStyle {
+  return {
+    width: 15,
+    height: 15,
+    tintColor: active ? palette().accentText : palette().textTertiary,
+  };
+}
+
+function notifyDotStyle(): ViewStyle {
+  return {
+    position: "absolute",
+    top: 4,
+    right: 4,
+    width: 5,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: palette().accent,
+  };
+}
+
+function notificationPopupStyle(): ViewStyle {
+  return {
+    width: 272,
+    padding: 8,
+    borderRadius: radii.card,
+    backgroundColor: palette().overlay,
+    borderWidth: 1,
+    borderColor: palette().border,
+    boxShadow: "0 18px 48px #00000052",
+  };
+}
+
+function notificationPopoverBodyStyle(): ViewStyle {
+  return {
+    gap: 2,
+  };
+}
+
+function notificationPopoverHeadStyle(): ViewStyle {
+  return {
+    gap: 2,
+    paddingHorizontal: 8,
+    paddingTop: 4,
+    paddingBottom: 7,
+  };
+}
+
+function notificationPopoverTitleStyle(): TextStyle {
+  return {
+    fontSize: typography.body,
+    lineHeight: lineHeights.body,
+    fontWeight: 600,
+    color: palette().textPrimary,
+    numberOfLines: 1,
+  };
+}
+
+function notificationPopoverHintStyle(): TextStyle {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().textTertiary,
+    numberOfLines: 1,
+  };
+}
+
+function notificationPopoverDividerStyle(): ViewStyle {
+  return {
+    height: 1,
+    marginHorizontal: 2,
+    marginBottom: 4,
+    backgroundColor: palette().divider,
+  };
+}
+
+function notificationEmptyStyle(): ViewStyle {
+  return {
+    gap: 8,
+    paddingHorizontal: 8,
+    paddingTop: 4,
+    paddingBottom: 6,
+  };
+}
+
+function notificationEmptyTextStyle(): TextStyle {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().textTertiary,
+  };
+}
+
+function notificationSettingsButtonStyle(): ViewStyle {
+  return {
+    alignSelf: "flex-start",
+    height: 26,
+    paddingHorizontal: 9,
+    paddingVertical: 0,
+    borderRadius: radii.control,
+    borderWidth: 1,
+    borderColor: palette().border,
+    backgroundColor: "transparent",
+    alignItems: "center",
+    justifyContent: "center",
+  };
+}
+
+function notificationSettingsButtonTextStyle(): TextStyle {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontWeight: 550,
+    color: palette().textSecondary,
+    numberOfLines: 1,
+  };
+}
+
+/** One channel row in the picker: a name and provider on the left, the
+ *  switch on the right. A disabled channel dims and refuses the switch. */
+function notificationChannelRowStyle(live: boolean): ViewStyle {
+  return {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 7,
+    borderRadius: 7,
+    opacity: live ? 1 : 0.58,
+  };
+}
+
+function notificationChannelNameStyle(live: boolean): TextStyle {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontWeight: 550,
+    color: live ? palette().textPrimary : palette().textTertiary,
+    numberOfLines: 1,
+  };
+}
+
+function notificationChannelKindStyle(live: boolean): TextStyle {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: live ? palette().textTertiary : palette().warnText,
+    numberOfLines: 1,
   };
 }
 

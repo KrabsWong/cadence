@@ -7,9 +7,11 @@
  * inside JSX expressions only, so each binding follows the store on its own.
  */
 
-import { Scroll, Text, View, signal } from "nsh";
-import { Button, Input, Popover, Select, Switch, Tab, Tabs } from "nsh/base";
+import { Image, Scroll, Text, View, signal } from "nsh";
+import type { ImageAsset, ImageStyle } from "nsh";
+import { Button, Input, Popover, Select, Switch, Tab, Tabs, Tooltip } from "nsh/base";
 import { t } from "nsh/i18n";
+import sendIcon from "../../assets/send.svg";
 import { DEFAULT_SETTINGS } from "../api/chrono";
 import type { NotificationChannel, Settings } from "../api/chrono";
 import type { JSX } from "nsh";
@@ -112,8 +114,8 @@ function ModelPicker() {
             alignItems: "center",
             justifyContent: "space-between",
             gap: 8,
-            minWidth: 132,
-            maxWidth: 184,
+            minWidth: 198,
+            maxWidth: 276,
             paddingHorizontal: 12,
             paddingVertical: 7,
             borderRadius: radii.control,
@@ -493,11 +495,22 @@ export default function SettingsView() {
                       testID={`notification-channel-${channel().id}`}
                       style={notificationRowStyle()}
                     >
-                      <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                      <View style={notificationTopRowStyle()}>
                         <View style={channelTitleRowStyle()}>
-                          <Text style={channelNameStyle()}>
-                            {channel().name}
-                          </Text>
+                          <Button
+                            testID={`notification-edit-${channel().id}`}
+                            accessibilityLabel={`${t("notificationEdit")} ${channel().name}`}
+                            tooltip={<ActionTooltip label={() => t("notificationEditHint")} />}
+                            onPress={() => openEditNotificationChannel(channel())}
+                            style={channelTitleButtonStyle()}
+                          >
+                            <Text
+                              style={channelNameStyle()}
+                              hoverStyle={channelNameHoverStyle()}
+                            >
+                              {channel().name}
+                            </Text>
+                          </Button>
                           <Badge
                             label={
                               channel().kind === "discord_bot"
@@ -511,24 +524,6 @@ export default function SettingsView() {
                           />
                         </View>
                         <If when={!confirming()}>
-                          <Text style={channelHintStyle()}>
-                            {channelHint(channel())}
-                          </Text>
-                        </If>
-                        <If when={confirming()}>
-                          <View testID={`notification-delete-confirm-${channel().id}`} style={{ gap: 3 }}>
-                            <Text style={deleteConfirmTitleStyle()}>
-                              {t("notificationDeleteConfirmTitle", { name: channel().name })}
-                            </Text>
-                            <Text style={channelHintStyle()}>
-                              {t("notificationDeleteConfirmDesc")}
-                            </Text>
-                          </View>
-                        </If>
-                      </View>
-
-                      <View style={channelActionsStyle()}>
-                        <If when={!confirming()}>
                           <Switch
                             testID={`notification-switch-${channel().id}`}
                             checked={channel().enabled}
@@ -536,55 +531,77 @@ export default function SettingsView() {
                             onChange={(event) => {
                               void toggleNotificationChannel(channel(), event.checked);
                             }}
+                            style={{ flexShrink: 0 }}
                             trackStyle={switchTrackStyle(channel().enabled)}
                             thumbStyle={switchThumbStyle(channel().enabled)}
                           />
-                          <SmallButton
-                            testID={`notification-test-${channel().id}`}
-                            label={
-                              testingId() === channel().id
-                                ? t("notificationTesting")
-                                : t("notificationTest")
-                            }
-                            disabled={testingId() !== null}
-                            onPress={() => {
-                              void runTest(channel());
-                            }}
-                          />
-                          <SmallButton
-                            testID={`notification-edit-${channel().id}`}
-                            label={t("notificationEdit")}
-                            onPress={() => openEditNotificationChannel(channel())}
-                          />
-                          <SmallButton
-                            testID={`notification-delete-${channel().id}`}
-                            label={t("notificationDelete")}
-                            danger
-                            onPress={() => confirmingDeleteId.set(channel().id)}
-                          />
-                        </If>
-                        <If when={confirming()}>
-                          <SmallButton
-                            testID={`notification-delete-cancel-${channel().id}`}
-                            label={t("notificationCancel")}
-                            disabled={deletingId() !== null}
-                            onPress={() => confirmingDeleteId.set(null)}
-                          />
-                          <SmallButton
-                            testID={`notification-delete-confirm-action-${channel().id}`}
-                            label={
-                              deletingId() === channel().id
-                                ? t("notificationDeleting")
-                                : t("notificationDeleteConfirmAction")
-                            }
-                            danger
-                            disabled={deletingId() !== null}
-                            onPress={() => {
-                              void confirmDelete(channel());
-                            }}
-                          />
                         </If>
                       </View>
+
+                      <If when={!confirming()}>
+                        <View style={notificationBottomRowStyle()}>
+                          <View style={notificationHintGroupStyle()}>
+                            <Text style={channelHintStyle()}>
+                              {channelHint(channel())}
+                            </Text>
+                            <IconAction
+                              testID={`notification-test-${channel().id}`}
+                              icon={sendIcon}
+                              label={
+                                testingId() === channel().id
+                                  ? t("notificationTesting")
+                                  : t("notificationTest")
+                              }
+                              busy={testingId() === channel().id}
+                              disabled={testingId() !== null}
+                              onPress={() => {
+                                void runTest(channel());
+                              }}
+                            />
+                          </View>
+                          <DangerAction
+                            testID={`notification-delete-${channel().id}`}
+                            label={t("notificationDelete")}
+                            onPress={() => confirmingDeleteId.set(channel().id)}
+                          />
+                        </View>
+                      </If>
+
+                      <If when={confirming()}>
+                        <View
+                          testID={`notification-delete-confirm-${channel().id}`}
+                          style={notificationBottomRowStyle()}
+                        >
+                          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                            <Text style={deleteConfirmTitleStyle()}>
+                              {t("notificationDeleteConfirmTitle", { name: channel().name })}
+                            </Text>
+                            <Text style={channelHintStyle()}>
+                              {t("notificationDeleteConfirmDesc")}
+                            </Text>
+                          </View>
+                          <View style={channelActionsStyle()}>
+                            <QuietAction
+                              testID={`notification-delete-cancel-${channel().id}`}
+                              label={t("notificationCancel")}
+                              disabled={deletingId() !== null}
+                              onPress={() => confirmingDeleteId.set(null)}
+                            />
+                            <DangerAction
+                              testID={`notification-delete-confirm-action-${channel().id}`}
+                              label={
+                                deletingId() === channel().id
+                                  ? t("notificationDeleting")
+                                  : t("notificationDeleteConfirmAction")
+                              }
+                              disabled={deletingId() !== null}
+                              onPress={() => {
+                                void confirmDelete(channel());
+                              }}
+                            />
+                          </View>
+                        </View>
+                      </If>
                     </View>
                     <If when={index() + 1 < notificationChannels().length}>
                       <View style={insetDividerStyle()} />
@@ -848,11 +865,11 @@ function Badge(props: { label: string; soft: string; text: string }) {
   );
 }
 
-function SmallButton(props: {
+/** A quiet text action: no box or hairline, only its word and a soft hover. */
+function QuietAction(props: {
   testID: string;
   label: string;
   disabled?: boolean;
-  danger?: boolean;
   onPress: () => void;
 }) {
   return (
@@ -862,34 +879,112 @@ function SmallButton(props: {
       disabled={props.disabled ?? false}
       onPress={props.onPress}
       style={{
-        height: 26,
-        paddingHorizontal: 8,
+        height: 22,
+        paddingHorizontal: 4,
         paddingVertical: 0,
-        borderRadius: radii.control,
-        borderWidth: 1,
-        borderColor: props.danger ? "#D9777740" : palette().border,
-        backgroundColor: props.danger ? "#D977771A" : palette().well,
+        borderRadius: 4,
+        borderWidth: 0,
+        backgroundColor: "transparent",
         alignItems: "center",
         justifyContent: "center",
         flexShrink: 0,
       }}
-      hoverStyle={{
-        backgroundColor: props.danger ? "#D977772E" : palette().cardHover,
-      }}
+      hoverStyle={{ backgroundColor: palette().cardHover }}
       disabledStyle={{ opacity: 0.5 }}
     >
       <Text
         style={{
           fontSize: typography.caption,
           lineHeight: lineHeights.caption,
-          fontWeight: 550,
-          color: props.danger ? "#D97777" : palette().textSecondary,
+          fontWeight: 500,
+          color: palette().textSecondary,
           numberOfLines: 1,
         }}
       >
         {props.label}
       </Text>
     </Button>
+  );
+}
+
+/** A quiet glyph action: one small line icon, named by its tooltip. */
+function IconAction(props: {
+  testID: string;
+  icon: ImageAsset;
+  label: string;
+  busy?: boolean;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Button
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      disabled={props.disabled ?? false}
+      tooltip={<ActionTooltip label={() => props.label} />}
+      onPress={props.onPress}
+      style={iconActionStyle()}
+      hoverStyle={{ backgroundColor: palette().cardHover }}
+      disabledStyle={{ opacity: 0.5 }}
+    >
+      <If
+        when={props.busy === true}
+        else={<Image src={props.icon} style={iconActionGlyphStyle()} />}
+      >
+        <Text style={iconBusyStyle()}>…</Text>
+      </If>
+    </Button>
+  );
+}
+
+/** A high-risk action: the one strong button in the row, tinted red on red. */
+function DangerAction(props: {
+  testID: string;
+  label: string;
+  disabled?: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <Button
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      disabled={props.disabled ?? false}
+      onPress={props.onPress}
+      style={dangerActionStyle()}
+      hoverStyle={{ backgroundColor: dangerHoverBackground() }}
+      disabledStyle={{ opacity: 0.55 }}
+    >
+      <Text style={dangerActionTextStyle()}>{props.label}</Text>
+    </Button>
+  );
+}
+
+function ActionTooltip(props: { label: () => string }) {
+  return (
+    <Tooltip
+      placement="top"
+      offset={6}
+      delay={320}
+      style={{
+        paddingHorizontal: 8,
+        paddingVertical: 4,
+        borderRadius: radii.control,
+        backgroundColor: palette().overlay,
+        borderWidth: 1,
+        borderColor: palette().border,
+        boxShadow: "0 8px 20px #00000040",
+      }}
+    >
+      <Text
+        style={{
+          fontSize: typography.caption,
+          lineHeight: lineHeights.caption,
+          color: palette().textPrimary,
+        }}
+      >
+        {props.label()}
+      </Text>
+    </Tooltip>
   );
 }
 
@@ -917,29 +1012,71 @@ function notificationEmptyTextStyle() {
   };
 }
 
+/** Each channel is two quiet lines: identity and switch above, the subtle
+ *  icon actions beside the hint, and the single strong Delete on the right. */
 function notificationRowStyle() {
+  return {
+    gap: 2,
+    paddingHorizontal: 14,
+    paddingTop: 11,
+    paddingBottom: 10,
+  };
+}
+
+function notificationTopRowStyle() {
   return {
     flexDirection: "row" as const,
     alignItems: "center" as const,
     justifyContent: "space-between" as const,
     gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+  };
+}
+
+function notificationBottomRowStyle() {
+  return {
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    justifyContent: "space-between" as const,
+    gap: 10,
+  };
+}
+
+function notificationHintGroupStyle() {
+  return {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row" as const,
+    alignItems: "center" as const,
+    gap: 2,
   };
 }
 
 function channelTitleRowStyle() {
   return {
+    minWidth: 0,
     flexDirection: "row" as const,
     alignItems: "center" as const,
     gap: 8,
+  };
+}
+
+/** The channel name is the edit trigger: no separate edit glyph is needed. */
+function channelTitleButtonStyle() {
+  return {
+    flexShrink: 1,
     minWidth: 0,
+    paddingHorizontal: 0,
+    paddingVertical: 0,
+    borderRadius: 4,
+    backgroundColor: "transparent",
+    alignItems: "flex-start" as const,
+    justifyContent: "center" as const,
   };
 }
 
 function channelNameStyle() {
   return {
-    flexShrink: 1,
+    minWidth: 0,
     fontSize: typography.body,
     lineHeight: lineHeights.body,
     fontWeight: 500,
@@ -948,8 +1085,17 @@ function channelNameStyle() {
   };
 }
 
+function channelNameHoverStyle() {
+  return {
+    textDecorationLine: "underline" as const,
+    textDecorationColor: palette().textPrimary,
+  };
+}
+
 function channelHintStyle() {
   return {
+    flexShrink: 1,
+    minWidth: 0,
     fontSize: typography.caption,
     lineHeight: lineHeights.caption,
     color: palette().textTertiary,
@@ -971,7 +1117,75 @@ function channelActionsStyle() {
     flexShrink: 0,
     flexDirection: "row" as const,
     alignItems: "center" as const,
-    gap: 6,
+    gap: 3,
+  };
+}
+
+function iconActionStyle() {
+  return {
+    width: 20,
+    height: 20,
+    paddingHorizontal: 0,
+    paddingVertical: 0,
+    borderRadius: 5,
+    borderWidth: 0,
+    backgroundColor: "transparent",
+    alignItems: "center" as const,
+    justifyContent: "center" as const,
+    flexShrink: 0,
+  };
+}
+
+function iconActionGlyphStyle(): ImageStyle {
+  return {
+    width: 12,
+    height: 12,
+    tintColor: palette().textTertiary,
+  };
+}
+
+function iconBusyStyle() {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontWeight: 600,
+    color: palette().textTertiary,
+  };
+}
+
+function dangerTextColor(): string {
+  return resolvedScheme() === "light" ? "#B54646" : "#E58F8F";
+}
+
+function dangerBackground(): string {
+  return resolvedScheme() === "light" ? "#D9777724" : "#D977772E";
+}
+
+function dangerHoverBackground(): string {
+  return resolvedScheme() === "light" ? "#D9777734" : "#D977773D";
+}
+
+function dangerActionStyle() {
+  return {
+    height: 26,
+    paddingHorizontal: 9,
+    paddingVertical: 0,
+    borderRadius: radii.control,
+    borderWidth: 0,
+    backgroundColor: dangerBackground(),
+    alignItems: "center" as const,
+    justifyContent: "center" as const,
+    flexShrink: 0,
+  };
+}
+
+function dangerActionTextStyle() {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontWeight: 600,
+    color: dangerTextColor(),
+    numberOfLines: 1,
   };
 }
 

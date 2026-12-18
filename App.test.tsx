@@ -3167,11 +3167,28 @@ test("creates, validates, edits and deletes a Discord Bot channel in Settings", 
   await app.waitUntil(() => app.shows("id:notification-empty"));
 });
 
-test("binds notification channels and trigger rules from the task settings sheet", async () => {
+test("enables notification channels from the task card and tunes rules in the task sheet", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()], {
     channels: [sampleWebhookChannel(), sampleBotChannel()],
   });
   await app.wait(100);
+
+  // The task card's bell opens the channel picker; switching a channel on
+  // binds it and marks the bell.
+  await app.press("id:task-notify-task-oil");
+  await app.waitFor("id:task-notification-popover-task-oil");
+  expect(app.texts()).toContain("完成后通知");
+  expect(app.texts()).toContain("团队提醒");
+  expect(app.texts()).toContain("机器人通知");
+  await app.press("id:task-notification-switch-task-oil-channel-webhook");
+  await app.waitUntil(() => app.texts().includes("已更新完成通知设置"));
+  await app.waitFor("id:task-notify-dot-task-oil");
+  await app.press("id:task-notification-switch-task-oil-channel-bot");
+  await app.waitUntil(
+    () =>
+      app.accessibility("id:task-notification-switch-task-oil-channel-bot")?.checked === "true",
+  );
+
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
   await app.press("id:detail-more");
@@ -3179,13 +3196,9 @@ test("binds notification channels and trigger rules from the task settings sheet
   await app.scroll("id:detail-settings-scroll", 900);
   await app.waitFor("id:task-notification-channels");
 
-  expect(app.texts()).toContain("完成后通知");
-  expect(app.texts()).toContain("团队提醒");
-  expect(app.texts()).toContain("机器人通知");
-
-  // Turning a channel on binds it and shows the trigger + target controls.
-  await app.press("id:task-notification-switch-channel-webhook");
-  await app.waitUntil(() => app.texts().includes("已更新完成通知设置"));
+  // The sheet no longer carries on/off switches; it tunes the channels
+  // already enabled on the task card.
+  expect(app.shows("id:task-notification-switch-channel-webhook")).toBe(false);
   await app.waitFor("id:task-notification-trigger-channel-webhook-always");
   expect(
     app.accessibility("id:task-notification-trigger-channel-webhook-always")?.selected,
@@ -3211,8 +3224,7 @@ test("binds notification channels and trigger rules from the task settings sheet
     () => app.value("id:task-notification-target-channel-webhook") === "777",
   );
 
-  // A bot channel binds in the same sheet with its own target label.
-  await app.press("id:task-notification-switch-channel-bot");
+  // The bot channel keeps its own target label.
   await app.waitFor("id:task-notification-target-channel-bot");
   expect(app.texts()).toContain("频道 ID（可选）");
   await app.type("id:task-notification-target-channel-bot", "555");
@@ -3230,6 +3242,28 @@ test("binds notification channels and trigger rules from the task settings sheet
     app.accessibility("id:task-notification-trigger-channel-webhook-failed")?.selected,
   ).toBe(true);
   expect(app.value("id:task-notification-target-channel-bot")).toBe("555");
+});
+
+test("a channel turned off in Settings cannot be enabled from the task card", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()], {
+    channels: [sampleWebhookChannel({ enabled: false }), sampleBotChannel()],
+  });
+  await app.wait(100);
+  await app.press("id:task-notify-task-oil");
+  await app.waitFor("id:task-notification-popover-task-oil");
+  await app.waitFor("id:task-notification-row-task-oil-channel-webhook");
+  expect(app.texts()).toContain("Discord Webhook · 已在设置中停用");
+  expect(
+    app.accessibility("id:task-notification-switch-task-oil-channel-webhook")?.disabled,
+  ).toBe(true);
+  expect(
+    app.accessibility("id:task-notification-switch-task-oil-channel-webhook")?.checked,
+  ).toBe("false");
+
+  // A live channel beside it still switches on normally.
+  await app.press("id:task-notification-switch-task-oil-channel-bot");
+  await app.waitUntil(() => app.texts().includes("已更新完成通知设置"));
+  await app.waitFor("id:task-notify-dot-task-oil");
 });
 
 test("points to Settings when a task has no notification channels yet", async () => {
@@ -3365,16 +3399,19 @@ test("binds a Telegram Bot channel with signed numeric and @channel overrides in
     channels: [sampleTelegramChannel()],
   });
   await app.wait(100);
+  await app.press("id:task-notify-task-oil");
+  await app.waitFor("id:task-notification-popover-task-oil");
+  expect(app.texts()).toContain("Telegram 提醒");
+  expect(app.texts()).toContain("Telegram Bot");
+  await app.press("id:task-notification-switch-task-oil-channel-telegram");
+  await app.waitUntil(() => app.texts().includes("已更新完成通知设置"));
+
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
   await app.press("id:detail-more");
   await app.waitFor("id:detail-settings-sheet");
   await app.scroll("id:detail-settings-scroll", 900);
   await app.waitFor("id:task-notification-channels");
-
-  expect(app.texts()).toContain("Telegram 提醒");
-  expect(app.texts()).toContain("Telegram Bot");
-  await app.press("id:task-notification-switch-channel-telegram");
   await app.waitFor("id:task-notification-target-channel-telegram");
   expect(app.texts()).toContain("Chat ID（可选）");
 
