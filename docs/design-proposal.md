@@ -27,7 +27,7 @@
 
 ## 二、技术架构设计（基于 `nsh.dev` `mixed` 混合工程）
 
-使用本机已安装的 `nsh 0.8.0`，采用 `nsh init --template mixed` 构建 **TSX 表现层 + 内置 Rust 原生引擎（`ext/chrono-native/`）** 的清晰分层架构：
+使用本机已安装的 `nsh 0.10.1`，采用 `nsh init --template mixed` 构建 **TSX 表现层 + 内置 Rust 原生引擎（`ext/chrono-native/`）** 的清晰分层架构：
 
 ```mermaid
 flowchart TD
