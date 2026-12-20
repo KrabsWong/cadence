@@ -43,6 +43,8 @@ export interface Settings {
   webhookPort: number;
   autoDownloadUpdates: boolean;
   installUpdatesOnQuit: boolean;
+  notificationRelayUrl: string;
+  notificationRelayKey: string;
   /** Present only when the read failed and the defaults came back instead. */
   errorMessage?: string;
 }
@@ -58,6 +60,8 @@ export interface SettingsPatch {
   webhookPort?: number;
   autoDownloadUpdates?: boolean;
   installUpdatesOnQuit?: boolean;
+  notificationRelayUrl?: string;
+  notificationRelayKey?: string;
 }
 
 /** What Cadence shows before anything was saved (mirrors `Settings::default`). */
@@ -71,6 +75,8 @@ export const DEFAULT_SETTINGS: Settings = {
   webhookPort: 19820,
   autoDownloadUpdates: true,
   installUpdatesOnQuit: true,
+  notificationRelayUrl: "",
+  notificationRelayKey: "",
 };
 
 /* ------------------------------------------------------------------ */

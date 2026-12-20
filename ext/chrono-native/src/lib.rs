@@ -60,6 +60,19 @@ fn with_db<T>(run: impl FnOnce(&db::Db) -> Result<T, db::DbError>) -> Result<T, 
     run(db).map_err(|error| error.to_string())
 }
 
+/// The configured notification relay, or `None` when no relay URL is saved.
+pub(crate) fn notification_relay() -> Option<notify::RelayConfig> {
+    let settings = with_db(|db| db.get_settings()).ok()?;
+    let url = settings.notification_relay_url.trim().to_owned();
+    if url.is_empty() {
+        return None;
+    }
+    Some(notify::RelayConfig {
+        url,
+        key: settings.notification_relay_key.trim().to_owned(),
+    })
+}
+
 fn fill_webhook_urls(tasks: &mut [db::TaskItem], port: u16) {
     for task in tasks {
         task.webhook_url = db::webhook_url(port, &task.webhook_token);
@@ -620,7 +633,13 @@ impl ChronoCore {
             let locale = effective_locale(&locale);
             let result = match with_db(|db| db.get_notification_channel(&channel_id)) {
                 Ok(Some(channel)) => {
-                    match notify::send_test_notification(&channel, &target_override, &locale) {
+                    let relay = notification_relay();
+                    match notify::send_test_notification_with_relay(
+                        &channel,
+                        &target_override,
+                        &locale,
+                        relay.as_ref(),
+                    ) {
                         Ok(()) => json!({ "ok": true }).to_string(),
                         Err(message) => {
                             json!({ "ok": false, "errorMessage": message }).to_string()
@@ -724,7 +743,13 @@ impl ChronoCore {
                 })
                 .to_string()
             } else {
-                match notify::detect_telegram_chats(&token, notify::TELEGRAM_API_BASE, &locale) {
+                let relay = notification_relay();
+                match notify::detect_telegram_chats_with_relay(
+                    &token,
+                    notify::TELEGRAM_API_BASE,
+                    &locale,
+                    relay.as_ref(),
+                ) {
                     Ok(candidates) => json!({ "ok": true, "candidates": candidates }).to_string(),
                     Err(message) => json!({
                         "ok": false,

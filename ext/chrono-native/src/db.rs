@@ -307,6 +307,8 @@ pub mod setting_key {
     pub const WEBHOOK_PORT: &str = "webhook_port";
     pub const AUTO_DOWNLOAD_UPDATES: &str = "auto_download_updates";
     pub const INSTALL_UPDATES_ON_QUIT: &str = "install_updates_on_quit";
+    pub const NOTIFICATION_RELAY_URL: &str = "notification_relay_url";
+    pub const NOTIFICATION_RELAY_KEY: &str = "notification_relay_key";
 }
 
 const SCHEMA: &str = r#"
@@ -408,6 +410,10 @@ pub struct Settings {
     pub auto_download_updates: bool,
     /// Whether a downloaded update installs when Cadence quits.
     pub install_updates_on_quit: bool,
+    /// Optional base URL for the notification relay; empty disables relaying.
+    pub notification_relay_url: String,
+    /// Optional shared key sent to the notification relay.
+    pub notification_relay_key: String,
 }
 
 impl Default for Settings {
@@ -422,6 +428,8 @@ impl Default for Settings {
             webhook_port: DEFAULT_WEBHOOK_PORT,
             auto_download_updates: true,
             install_updates_on_quit: true,
+            notification_relay_url: String::new(),
+            notification_relay_key: String::new(),
         }
     }
 }
@@ -448,6 +456,10 @@ pub struct SettingsPatch {
     pub auto_download_updates: Option<bool>,
     /// Whether a downloaded update installs when Cadence quits.
     pub install_updates_on_quit: Option<bool>,
+    /// Optional base URL for the notification relay; empty disables relaying.
+    pub notification_relay_url: Option<String>,
+    /// Optional shared key sent to the notification relay.
+    pub notification_relay_key: Option<String>,
 }
 
 /// A task, as the UI lists it.
@@ -720,6 +732,14 @@ impl Db {
                 return Err(DbError::Invalid("webhook port must not be 0".to_owned()));
             }
         }
+        if let Some(url) = &patch.notification_relay_url {
+            let url = url.trim();
+            if !url.is_empty() && !is_valid_notification_relay_url(url) {
+                return Err(DbError::Invalid(format!(
+                    "notification relay URL must start with https://: {url}"
+                )));
+            }
+        }
 
         let write = |key: &str, value: String| -> Result<(), DbError> {
             self.conn.execute(
@@ -756,6 +776,12 @@ impl Db {
         }
         if let Some(value) = patch.install_updates_on_quit {
             write(setting_key::INSTALL_UPDATES_ON_QUIT, value.to_string())?;
+        }
+        if let Some(value) = &patch.notification_relay_url {
+            write(setting_key::NOTIFICATION_RELAY_URL, value.trim().to_owned())?;
+        }
+        if let Some(value) = &patch.notification_relay_key {
+            write(setting_key::NOTIFICATION_RELAY_KEY, value.trim().to_owned())?;
         }
 
         self.get_settings()
@@ -1621,6 +1647,12 @@ fn apply_setting(settings: &mut Settings, key: &str, value: &str) {
             settings.install_updates_on_quit =
                 parse_bool(value, settings.install_updates_on_quit);
         }
+        setting_key::NOTIFICATION_RELAY_URL => {
+            settings.notification_relay_url = value.trim().to_owned();
+        }
+        setting_key::NOTIFICATION_RELAY_KEY => {
+            settings.notification_relay_key = value.trim().to_owned();
+        }
         _ => {}
     }
 }
@@ -1719,6 +1751,25 @@ pub fn is_valid_discord_webhook_url(url: &str) -> bool {
     {
         if url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost") {
             return true;
+        }
+    }
+    false
+}
+
+/// Whether `url` is a notification relay base URL Cadence accepts. Unit tests
+/// may point at a loopback mock server over plain HTTP.
+pub fn is_valid_notification_relay_url(url: &str) -> bool {
+    let usable = |rest: &str| !rest.is_empty() && !rest.chars().any(char::is_whitespace);
+    if let Some(rest) = url.strip_prefix("https://") {
+        return usable(rest);
+    }
+    #[cfg(test)]
+    {
+        if let Some(rest) = url
+            .strip_prefix("http://127.0.0.1")
+            .or_else(|| url.strip_prefix("http://localhost"))
+        {
+            return usable(rest);
         }
     }
     false
@@ -2271,6 +2322,77 @@ mod tests {
         assert!(db.update_settings(&patch).is_err());
         assert!(parse_settings_patch("[]").is_err());
         assert!(parse_settings_patch("not json").is_err());
+    }
+
+    #[test]
+    fn notification_relay_settings_roundtrip_trimmed_and_clear() {
+        let (_dir, db) = open_temp("settings-relay");
+        let defaults = db.get_settings().unwrap();
+        assert_eq!(defaults.notification_relay_url, "");
+        assert_eq!(defaults.notification_relay_key, "");
+
+        let patch = parse_settings_patch(
+            r#"{"notificationRelayUrl":"  https://relay.example.com/base  ","notificationRelayKey":"  secret-key  "}"#,
+        )
+        .unwrap();
+        let updated = db.update_settings(&patch).unwrap();
+        assert_eq!(updated.notification_relay_url, "https://relay.example.com/base");
+        assert_eq!(updated.notification_relay_key, "secret-key");
+
+        let path = db.path().to_path_buf();
+        drop(db);
+        let reopened = Db::open(&path).unwrap();
+        let settings = reopened.get_settings().unwrap();
+        assert_eq!(settings.notification_relay_url, "https://relay.example.com/base");
+        assert_eq!(settings.notification_relay_key, "secret-key");
+
+        // A key-only patch leaves the URL alone.
+        let key_only = parse_settings_patch(r#"{"notificationRelayKey":"  next-key "}"#).unwrap();
+        let settings = reopened.update_settings(&key_only).unwrap();
+        assert_eq!(settings.notification_relay_url, "https://relay.example.com/base");
+        assert_eq!(settings.notification_relay_key, "next-key");
+
+        // Empty strings clear both settings.
+        let cleared = parse_settings_patch(
+            r#"{"notificationRelayUrl":"","notificationRelayKey":""}"#,
+        )
+        .unwrap();
+        let settings = reopened.update_settings(&cleared).unwrap();
+        assert_eq!(settings.notification_relay_url, "");
+        assert_eq!(settings.notification_relay_key, "");
+    }
+
+    #[test]
+    fn notification_relay_settings_reject_non_https_urls() {
+        let (_dir, db) = open_temp("settings-relay-invalid");
+        for url in [
+            "http://relay.example.com",
+            "https://",
+            "relay.example.com",
+            "ftp://relay.example.com",
+            "https://relay.example.com/path with space",
+        ] {
+            let patch = SettingsPatch {
+                notification_relay_url: Some(url.to_owned()),
+                ..SettingsPatch::default()
+            };
+            assert!(
+                db.update_settings(&patch).is_err(),
+                "expected invalid relay URL to be rejected: {url}"
+            );
+        }
+        // A loopback HTTP relay is accepted in unit tests, and trimmed.
+        let loopback = parse_settings_patch(r#"{"notificationRelayUrl":" http://127.0.0.1:18080 "}"#)
+            .unwrap();
+        let settings = db.update_settings(&loopback).unwrap();
+        assert_eq!(settings.notification_relay_url, "http://127.0.0.1:18080");
+        // Invalid values leave the stored setting untouched.
+        let bad = parse_settings_patch(r#"{"notificationRelayUrl":"http://example.com"}"#).unwrap();
+        assert!(db.update_settings(&bad).is_err());
+        assert_eq!(
+            db.get_settings().unwrap().notification_relay_url,
+            "http://127.0.0.1:18080"
+        );
     }
 
     #[test]

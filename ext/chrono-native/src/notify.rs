@@ -27,6 +27,61 @@ pub const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 /// The default Telegram Bot API base URL.
 pub const TELEGRAM_API_BASE: &str = "https://api.telegram.org";
 
+/// The header carrying the user's shared key on every relayed request.
+pub const RELAY_KEY_HEADER: &str = "X-Cadence-Relay-Key";
+
+/// Optional notification relay: a base URL and an optional shared key.
+#[derive(Debug, Clone, Default)]
+pub struct RelayConfig {
+    /// Relay base URL, e.g. `https://relay.example.com`.
+    pub url: String,
+    /// Shared key sent as `X-Cadence-Relay-Key`; empty sends no header.
+    pub key: String,
+}
+
+impl RelayConfig {
+    fn base(&self) -> Option<&str> {
+        let base = self.url.trim().trim_end_matches('/');
+        if base.is_empty() { None } else { Some(base) }
+    }
+
+    fn key(&self) -> Option<&str> {
+        let key = self.key.trim();
+        if key.is_empty() { None } else { Some(key) }
+    }
+}
+
+fn active_relay(relay: Option<&RelayConfig>) -> Option<&RelayConfig> {
+    relay.filter(|relay| relay.base().is_some())
+}
+
+/// Keeps only the path and query of an absolute URL.
+fn path_and_query(url: &str) -> String {
+    let after_scheme = url
+        .find("://")
+        .map(|index| &url[index + 3..])
+        .unwrap_or(url);
+    match after_scheme.find(['/', '?', '#']) {
+        Some(index) => {
+            let rest = &after_scheme[index..];
+            if rest.starts_with('/') {
+                rest.to_owned()
+            } else {
+                format!("/{rest}")
+            }
+        }
+        None => "/".to_owned(),
+    }
+}
+
+/// Rewrites a Discord request URL onto the relay base, keeping path+query.
+fn relayed_discord_url(url: &str, relay: Option<&RelayConfig>) -> String {
+    let Some(base) = active_relay(relay).and_then(RelayConfig::base) else {
+        return url.to_owned();
+    };
+    format!("{base}{}", path_and_query(url))
+}
+
 /// The longest summary Cadence puts in a notification card.
 pub const SUMMARY_MAX_CHARS: usize = 360;
 
@@ -634,6 +689,7 @@ fn post_json_with_retry(
     url: &str,
     extra_headers: &[(&str, &str)],
     payload_json: &str,
+    relay: Option<&RelayConfig>,
 ) -> Result<(), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(15))
@@ -646,6 +702,9 @@ fn post_json_with_retry(
             .set("User-Agent", DISCORD_USER_AGENT);
         for (name, value) in extra_headers {
             request = request.set(name, value);
+        }
+        if let Some(key) = active_relay(relay).and_then(RelayConfig::key) {
+            request = request.set(RELAY_KEY_HEADER, key);
         }
         match request.send_bytes(payload_json.as_bytes()) {
             Ok(_) => return Ok(()),
@@ -678,6 +737,7 @@ fn deliver_discord_webhook(
     channel: &NotificationChannel,
     target_override: &str,
     message: &DiscordMessage,
+    relay: Option<&RelayConfig>,
 ) -> Result<(), String> {
     let base = channel.webhook_url.trim();
     if base.is_empty() {
@@ -704,8 +764,9 @@ fn deliver_discord_webhook(
         }
         url.push_str(thread_id);
     }
+    let url = relayed_discord_url(&url, relay);
     let payload_json = message.payload_json(true);
-    post_json_with_retry(&url, &[], &payload_json)
+    post_json_with_retry(&url, &[], &payload_json, relay)
 }
 
 fn deliver_discord_bot(
@@ -713,6 +774,7 @@ fn deliver_discord_bot(
     target_override: &str,
     message: &DiscordMessage,
     api_base: &str,
+    relay: Option<&RelayConfig>,
 ) -> Result<(), String> {
     let channel_id = {
         let over = target_override.trim();
@@ -739,10 +801,11 @@ fn deliver_discord_bot(
     }
     let base = api_base.trim_end_matches('/');
     let url = format!("{base}/channels/{channel_id}/messages");
+    let url = relayed_discord_url(&url, relay);
     let authorization = format!("Bot {token}");
     let headers = [("Authorization", authorization.as_str())];
     let payload_json = message.payload_json(false);
-    post_json_with_retry(&url, &headers, &payload_json)
+    post_json_with_retry(&url, &headers, &payload_json, relay)
 }
 
 fn parse_telegram_error_description(body: &str) -> Option<String> {
@@ -780,16 +843,20 @@ fn post_telegram_json_with_retry(
     url: &str,
     payload_json: &str,
     locale: &str,
+    relay: Option<&RelayConfig>,
 ) -> Result<(), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(15))
         .build();
 
     for attempt in 0..=1 {
-        let request = agent
+        let mut request = agent
             .post(url)
             .set("Content-Type", "application/json")
             .set("User-Agent", DISCORD_USER_AGENT);
+        if let Some(key) = active_relay(relay).and_then(RelayConfig::key) {
+            request = request.set(RELAY_KEY_HEADER, key);
+        }
         match request.send_bytes(payload_json.as_bytes()) {
             Ok(_) => return Ok(()),
             Err(ureq::Error::Status(429, response)) => {
@@ -840,6 +907,7 @@ fn deliver_telegram(
     target_override: &str,
     message: &TelegramMessage,
     api_base: &str,
+    relay: Option<&RelayConfig>,
 ) -> Result<(), String> {
     let over = target_override.trim();
     let chat_id = if over.is_empty() {
@@ -876,7 +944,10 @@ fn deliver_telegram(
             })?)
         }
     };
-    let base = api_base.trim_end_matches('/');
+    let base = match active_relay(relay).and_then(RelayConfig::base) {
+        Some(base) => base,
+        None => api_base.trim_end_matches('/'),
+    };
     let url = format!("{base}/bot{token}/sendMessage");
     let mut payload = json!({
         "chat_id": chat_id,
@@ -887,7 +958,7 @@ fn deliver_telegram(
     if let Some(thread_id) = thread_id {
         payload["message_thread_id"] = json!(thread_id);
     }
-    post_telegram_json_with_retry(&url, &payload.to_string(), &message.locale)
+    post_telegram_json_with_retry(&url, &payload.to_string(), &message.locale, relay)
 }
 
 /// One Telegram chat discovered through `getUpdates`, for the setup helper
@@ -971,10 +1042,22 @@ fn telegram_chat_candidate(chat: &Value) -> Option<TelegramChatCandidate> {
 
 /// Calls Telegram `getUpdates` and returns the unique chats seen in messages,
 /// edited messages, channel posts, and chat-member updates, newest last.
+#[allow(dead_code)]
 pub fn detect_telegram_chats(
     bot_token: &str,
     api_base: &str,
     locale: &str,
+) -> Result<Vec<TelegramChatCandidate>, String> {
+    detect_telegram_chats_with_relay(bot_token, api_base, locale, None)
+}
+
+/// Like [`detect_telegram_chats`], routing `getUpdates` through an optional
+/// notification relay when one is configured.
+pub fn detect_telegram_chats_with_relay(
+    bot_token: &str,
+    api_base: &str,
+    locale: &str,
+    relay: Option<&RelayConfig>,
 ) -> Result<Vec<TelegramChatCandidate>, String> {
     let token = bot_token.trim();
     if token.is_empty() {
@@ -991,16 +1074,21 @@ pub fn detect_telegram_chats(
             "The Telegram bot token must not contain spaces.",
         ));
     }
-    let base = api_base.trim_end_matches('/');
+    let base = match active_relay(relay).and_then(RelayConfig::base) {
+        Some(base) => base,
+        None => api_base.trim_end_matches('/'),
+    };
     let url = format!("{base}/bot{token}/getUpdates?limit=50");
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(10))
         .build();
-    let body = match agent
+    let mut request = agent
         .get(&url)
-        .set("User-Agent", DISCORD_USER_AGENT)
-        .call()
-    {
+        .set("User-Agent", DISCORD_USER_AGENT);
+    if let Some(key) = active_relay(relay).and_then(RelayConfig::key) {
+        request = request.set(RELAY_KEY_HEADER, key);
+    }
+    let body = match request.call() {
         Ok(response) => response.into_string().map_err(|error| {
             localized(
                 locale,
@@ -1081,10 +1169,11 @@ fn deliver_message(
     target_override: &str,
     message: &DiscordMessage,
     api_base: &str,
+    relay: Option<&RelayConfig>,
 ) -> Result<(), String> {
     match channel.kind.trim() {
-        "discord_webhook" => deliver_discord_webhook(channel, target_override, message),
-        "discord_bot" => deliver_discord_bot(channel, target_override, message, api_base),
+        "discord_webhook" => deliver_discord_webhook(channel, target_override, message, relay),
+        "discord_bot" => deliver_discord_bot(channel, target_override, message, api_base, relay),
         other => Err(localized(
             &message.locale,
             &format!("暂不支持的通知渠道类型：{other}"),
@@ -1103,63 +1192,111 @@ pub fn default_api_base(kind: &str) -> &'static str {
 
 /// Delivers one finished run through `channel` using the production API base
 /// URL for its channel kind.
+#[allow(dead_code)]
 pub fn deliver_notification(
     channel: &NotificationChannel,
     target_override: &str,
     payload: &RunNotificationPayload,
 ) -> Result<(), String> {
-    deliver_notification_with_api(
+    deliver_notification_with_relay(channel, target_override, payload, None)
+}
+
+/// Like [`deliver_notification`], routing delivery through `relay` when one
+/// is configured.
+pub fn deliver_notification_with_relay(
+    channel: &NotificationChannel,
+    target_override: &str,
+    payload: &RunNotificationPayload,
+    relay: Option<&RelayConfig>,
+) -> Result<(), String> {
+    deliver_notification_with_api_and_relay(
         channel,
         target_override,
         payload,
         default_api_base(&channel.kind),
+        relay,
     )
 }
 
 /// Like [`deliver_notification`], with an injectable Discord Bot API base URL
 /// for tests.
+#[allow(dead_code)]
 pub fn deliver_notification_with_api(
     channel: &NotificationChannel,
     target_override: &str,
     payload: &RunNotificationPayload,
     api_base: &str,
 ) -> Result<(), String> {
+    deliver_notification_with_api_and_relay(channel, target_override, payload, api_base, None)
+}
+
+fn deliver_notification_with_api_and_relay(
+    channel: &NotificationChannel,
+    target_override: &str,
+    payload: &RunNotificationPayload,
+    api_base: &str,
+    relay: Option<&RelayConfig>,
+) -> Result<(), String> {
     if channel.kind.trim() == "telegram_bot" {
         let message = build_telegram_run_message(payload);
-        return deliver_telegram(channel, target_override, &message, api_base);
+        return deliver_telegram(channel, target_override, &message, api_base, relay);
     }
     let message = build_run_message(payload);
-    deliver_message(channel, target_override, &message, api_base)
+    deliver_message(channel, target_override, &message, api_base, relay)
 }
 
 /// Sends the bilingual test Embed through `channel`.
+#[allow(dead_code)]
 pub fn send_test_notification(
     channel: &NotificationChannel,
     target_override: &str,
     locale: &str,
 ) -> Result<(), String> {
-    send_test_notification_with_api(
+    send_test_notification_with_relay(channel, target_override, locale, None)
+}
+
+/// Like [`send_test_notification`], routing the test through `relay` when one
+/// is configured.
+pub fn send_test_notification_with_relay(
+    channel: &NotificationChannel,
+    target_override: &str,
+    locale: &str,
+    relay: Option<&RelayConfig>,
+) -> Result<(), String> {
+    send_test_notification_with_api_and_relay(
         channel,
         target_override,
         locale,
         default_api_base(&channel.kind),
+        relay,
     )
 }
 
 /// Like [`send_test_notification`], with an injectable Discord Bot API base
 /// URL for tests.
+#[allow(dead_code)]
 pub fn send_test_notification_with_api(
     channel: &NotificationChannel,
     target_override: &str,
     locale: &str,
     api_base: &str,
 ) -> Result<(), String> {
+    send_test_notification_with_api_and_relay(channel, target_override, locale, api_base, None)
+}
+
+fn send_test_notification_with_api_and_relay(
+    channel: &NotificationChannel,
+    target_override: &str,
+    locale: &str,
+    api_base: &str,
+    relay: Option<&RelayConfig>,
+) -> Result<(), String> {
     if channel.kind.trim() == "telegram_bot" {
         let message = build_telegram_test_message(locale);
-        return deliver_telegram(channel, target_override, &message, api_base);
+        return deliver_telegram(channel, target_override, &message, api_base, relay);
     }
     let message = build_test_message(locale);
-    deliver_message(channel, target_override, &message, api_base)
+    deliver_message(channel, target_override, &message, api_base, relay)
 }
 
 #[cfg(test)]
@@ -2198,5 +2335,130 @@ mod tests {
         assert_eq!(embed.footer, "Cadence · Open Cadence for full details");
         let telegram = build_telegram_run_message(&payload);
         assert!(!telegram.html.contains("<i>Cadence ·"));
+    }
+
+    #[test]
+    fn relay_rewrites_discord_webhook_path_query_and_adds_key_header() {
+        let server = MockServer::start(vec![(204, String::new())]);
+        let relay = RelayConfig {
+            url: format!("{}/", server.url()),
+            key: "relay-secret".to_owned(),
+        };
+        let channel = webhook_channel(
+            "https://discord.com/api/webhooks/123/abc?thread_id=7",
+            "",
+        );
+        deliver_notification_with_relay(&channel, "", &table_payload(), Some(&relay))
+            .expect("relayed webhook delivery succeeds");
+
+        let request = server.next();
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url, "/api/webhooks/123/abc?thread_id=7");
+        assert_eq!(request.header("x-cadence-relay-key"), Some("relay-secret"));
+        assert_eq!(request.header("user-agent"), Some(DISCORD_USER_AGENT));
+        let body: Value = serde_json::from_str(&request.body).expect("valid JSON body");
+        assert_eq!(body["username"], "Cadence");
+    }
+
+    #[test]
+    fn relay_rewrites_discord_bot_path_and_keeps_authorization_and_key() {
+        let server = MockServer::start(vec![(200, "{}".to_owned())]);
+        let relay = RelayConfig {
+            url: server.url().to_owned(),
+            key: "relay-secret".to_owned(),
+        };
+        let channel = bot_channel("bot-secret", "123");
+        deliver_notification_with_relay(&channel, "", &report_payload(), Some(&relay))
+            .expect("relayed bot delivery succeeds");
+
+        let request = server.next();
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url, "/api/v10/channels/123/messages");
+        assert_eq!(request.header("authorization"), Some("Bot bot-secret"));
+        assert_eq!(request.header("x-cadence-relay-key"), Some("relay-secret"));
+    }
+
+    #[test]
+    fn relay_routes_telegram_send_message_with_key_header() {
+        let server = MockServer::start(vec![(200, json!({"ok": true}).to_string())]);
+        let relay = RelayConfig {
+            url: server.url().to_owned(),
+            key: "relay-secret".to_owned(),
+        };
+        let channel = telegram_channel("123:ABC", "-100999", "");
+        deliver_notification_with_relay(&channel, "", &table_payload(), Some(&relay))
+            .expect("relayed telegram delivery succeeds");
+
+        let request = server.next();
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url, "/bot123:ABC/sendMessage");
+        assert_eq!(request.header("x-cadence-relay-key"), Some("relay-secret"));
+        let body: Value = serde_json::from_str(&request.body).expect("valid JSON body");
+        assert_eq!(body["chat_id"], "-100999");
+        assert_eq!(body["parse_mode"], "HTML");
+
+        let test_server = MockServer::start(vec![(200, json!({"ok": true}).to_string())]);
+        let test_relay = RelayConfig {
+            url: test_server.url().to_owned(),
+            key: "test-key".to_owned(),
+        };
+        send_test_notification_with_relay(&channel, "", "zh-CN", Some(&test_relay))
+            .expect("relayed telegram test succeeds");
+        let request = test_server.next();
+        assert_eq!(request.url, "/bot123:ABC/sendMessage");
+        assert_eq!(request.header("x-cadence-relay-key"), Some("test-key"));
+    }
+
+    #[test]
+    fn relay_routes_telegram_get_updates_with_key_header() {
+        let updates = json!({
+            "ok": true,
+            "result": [
+                {"update_id": 1, "message": {"chat": {
+                    "id": 111, "type": "private", "first_name": "Ada"
+                }}}
+            ]
+        })
+        .to_string();
+        let server = MockServer::start(vec![(200, updates)]);
+        let relay = RelayConfig {
+            url: server.url().to_owned(),
+            key: "relay-secret".to_owned(),
+        };
+        let chats = detect_telegram_chats_with_relay(
+            "123:ABC",
+            TELEGRAM_API_BASE,
+            "en",
+            Some(&relay),
+        )
+        .expect("relayed getUpdates succeeds");
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].chat_id, "111");
+        let request = server.next();
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.url, "/bot123:ABC/getUpdates?limit=50");
+        assert_eq!(request.header("x-cadence-relay-key"), Some("relay-secret"));
+    }
+
+    #[test]
+    fn empty_or_absent_relay_keeps_original_url_and_no_relay_header() {
+        let server = MockServer::start(vec![(204, String::new())]);
+        let url = format!("{}/api/webhooks/123/secret", server.url());
+        let channel = webhook_channel(&url, "999");
+        deliver_notification_with_relay(&channel, "", &table_payload(), None)
+            .expect("plain webhook delivery succeeds");
+        let request = server.next();
+        assert_eq!(request.url, "/api/webhooks/123/secret?thread_id=999");
+        assert_eq!(request.header("x-cadence-relay-key"), None);
+
+        let relay = RelayConfig {
+            url: "   ".to_owned(),
+            key: "ignored-key".to_owned(),
+        };
+        deliver_notification_with_relay(&channel, "", &table_payload(), Some(&relay))
+            .expect("webhook delivery with blank relay succeeds");
+        let request = server.next();
+        assert_eq!(request.url, "/api/webhooks/123/secret?thread_id=999");
+        assert_eq!(request.header("x-cadence-relay-key"), None);
     }
 }

@@ -8,7 +8,7 @@
  */
 
 import { Image, Scroll, Text, View, signal } from "nsh";
-import type { ImageAsset, ImageStyle } from "nsh";
+import type { ImageAsset, ImageStyle, InputStyle } from "nsh";
 import { Button, Input, Popover, Progress, Select, Switch, Tab, Tabs, Tooltip } from "nsh/base";
 import { t } from "nsh/i18n";
 import appIcon from "../../assets/icon.png";
@@ -32,6 +32,7 @@ import {
   refreshingModels,
   resolvedScheme,
   settings,
+  showToast,
   testNotificationChannel,
   toggleNotificationChannel,
   updateSettings,
@@ -644,6 +645,8 @@ export default function SettingsView() {
               <Text style={addChannelTextStyle()}>{t("notificationAdd")}</Text>
             </Button>
           </View>
+          <View style={insetDividerStyle()} />
+          <NotificationRelayFields />
         </Section>
       </Scroll>
     </View>
@@ -653,6 +656,110 @@ export default function SettingsView() {
 /* ------------------------------------------------------------------ */
 /* Pieces                                                              */
 /* ------------------------------------------------------------------ */
+
+function relayUrlLooksValid(value: string): boolean {
+  return (
+    value.length === 0 ||
+    (value.startsWith("https://") && value.length > 8 && !/\s/.test(value))
+  );
+}
+
+/** Optional relay URL and key: drafts stay local, then save after a beat or on blur. */
+function NotificationRelayFields() {
+  const urlDraft = signal((currentSettings().notificationRelayUrl ?? "").trim());
+  const keyDraft = signal((currentSettings().notificationRelayKey ?? "").trim());
+  let urlTimer: number | undefined;
+  let keyTimer: number | undefined;
+
+  function commitUrl(showInvalid: boolean): void {
+    const value = urlDraft().trim();
+    const current = (currentSettings().notificationRelayUrl ?? "").trim();
+    urlDraft.set(value);
+    if (value === current) return;
+    if (!relayUrlLooksValid(value)) {
+      if (showInvalid) {
+        urlDraft.set(current);
+        showToast(t("settingsNotificationRelayInvalid"));
+      }
+      return;
+    }
+    void updateSettings({ notificationRelayUrl: value });
+  }
+
+  function flushUrl(): void {
+    if (urlTimer !== undefined) clearTimeout(urlTimer);
+    urlTimer = undefined;
+    commitUrl(true);
+  }
+
+  function changeUrl(raw: string): void {
+    urlDraft.set(raw);
+    if (urlTimer !== undefined) clearTimeout(urlTimer);
+    urlTimer = undefined;
+    if (relayUrlLooksValid(raw.trim())) {
+      urlTimer = setTimeout(() => {
+        urlTimer = undefined;
+        commitUrl(false);
+      }, 60);
+    }
+  }
+
+  function commitKey(): void {
+    const value = keyDraft().trim();
+    const current = (currentSettings().notificationRelayKey ?? "").trim();
+    keyDraft.set(value);
+    if (value === current) return;
+    void updateSettings({ notificationRelayKey: value });
+  }
+
+  function flushKey(): void {
+    if (keyTimer !== undefined) clearTimeout(keyTimer);
+    keyTimer = undefined;
+    commitKey();
+  }
+
+  function changeKey(raw: string): void {
+    keyDraft.set(raw);
+    if (keyTimer !== undefined) clearTimeout(keyTimer);
+    keyTimer = setTimeout(() => {
+      keyTimer = undefined;
+      commitKey();
+    }, 60);
+  }
+
+  return (
+    <View testID="settings-notification-relay" style={relayFieldsStyle()}>
+      <View style={relayFieldStyle()}>
+        <Text style={relayLabelStyle()}>{t("settingsNotificationRelay")}</Text>
+        <Input
+          testID="settings-notification-relay-url-input"
+          value={urlDraft()}
+          placeholder={t("settingsNotificationRelayPlaceholder")}
+          accessibilityLabel={t("settingsNotificationRelay")}
+          onChange={(event) => changeUrl(event.value)}
+          onBlur={flushUrl}
+          onSubmit={() => flushUrl()}
+          style={relayInputStyle()}
+        />
+        <Text style={relayTipStyle()}>{t("settingsNotificationRelayDesc")}</Text>
+      </View>
+      <View style={relayFieldStyle()}>
+        <Text style={relayLabelStyle()}>{t("settingsNotificationRelayKey")}</Text>
+        <Input
+          testID="settings-notification-relay-key-input"
+          value={keyDraft()}
+          placeholder={t("settingsNotificationRelayKeyPlaceholder")}
+          accessibilityLabel={t("settingsNotificationRelayKey")}
+          onChange={(event) => changeKey(event.value)}
+          onBlur={flushKey}
+          onSubmit={() => flushKey()}
+          style={relayInputStyle()}
+        />
+        <Text style={relayTipStyle()}>{t("settingsNotificationRelayKeyDesc")}</Text>
+      </View>
+    </View>
+  );
+}
 
 function Section(props: { title: string; testID?: string; children?: JSX.Element }) {
   return (
@@ -1459,6 +1566,52 @@ function insetDividerStyle() {
     marginLeft: 12,
     marginRight: 12,
     backgroundColor: palette().divider,
+  };
+}
+
+function relayFieldsStyle() {
+  return {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 12,
+  };
+}
+
+function relayFieldStyle() {
+  return { gap: 4 };
+}
+
+function relayLabelStyle() {
+  return {
+    fontSize: typography.body,
+    lineHeight: lineHeights.body,
+    fontWeight: 500,
+    color: palette().textPrimary,
+  };
+}
+
+function relayTipStyle() {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().textTertiary,
+  };
+}
+
+function relayInputStyle(): InputStyle {
+  return {
+    height: 32,
+    paddingHorizontal: 10,
+    paddingVertical: 0,
+    borderRadius: radii.control,
+    backgroundColor: palette().well,
+    borderWidth: 1,
+    borderColor: palette().wellBorder,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().textPrimary,
+    placeholderColor: palette().textTertiary,
+    caretColor: palette().accentText,
   };
 }
 

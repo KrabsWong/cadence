@@ -2370,8 +2370,14 @@ impl ExecutionManager {
             schedule_human,
             locale,
         };
+        let relay = crate::notification_relay();
         for (channel, target_override) in targets {
-            let _ = crate::notify::deliver_notification(&channel, &target_override, &payload);
+            let _ = crate::notify::deliver_notification_with_relay(
+                &channel,
+                &target_override,
+                &payload,
+                relay.as_ref(),
+            );
         }
     }
 

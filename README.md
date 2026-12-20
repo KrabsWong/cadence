@@ -29,6 +29,9 @@ Cadence is a compact, native macOS desktop app for scheduling recurring personal
 - **Optional Browser Boost**
   When [Ego Lite](https://ego.app) is installed on your Mac, Cadence can automatically use it for deeper web research tasks.
 
+- **Completion Notifications**
+  Send a concise result card to Telegram or Discord when a routine finishes. Notifications can connect directly or through your own HTTPS relay when direct provider access is restricted.
+
 - **Designed for Calm Daily Use**
   - Bilingual interface (**English** and **简体中文**)
   - Adaptive **System**, **Light**, and **Dark** themes
@@ -49,6 +52,31 @@ Cadence is a compact, native macOS desktop app for scheduling recurring personal
 - **macOS**
 - **OpenCode** installed locally (Cadence checks your local OpenCode environment on launch and runs entirely through your own configured models)
 - **Ego Lite** *(optional)* — enables enhanced web research for analysis routines
+
+---
+
+## Notification Relay (Optional)
+
+Cadence can send all Discord and Telegram notification requests through an optional HTTPS relay, which then forwards them to the official provider endpoints. Leave the relay URL empty to connect directly.
+
+### Configuration
+
+1. Deploy a small relay that accepts the paths listed below and forwards them to `https://discord.com` or `https://api.telegram.org`. See [docs/notification-relay.md](docs/notification-relay.md) for the request contract and a ready-to-adapt EdgeOne Makers Edge Function example.
+2. Open **Settings → Notification Channels** in Cadence and fill in:
+   - **Notification relay URL** — the full base URL including any path prefix, for example `https://cadence-relay.krabs.wang/proxy`. It must start with `https://`; a trailing slash is ignored.
+   - **Relay key** — an optional shared secret sent as the `X-Cadence-Relay-Key` header so the relay can reject unknown callers.
+3. Add or edit your Telegram / Discord channel as usual. When a relay URL is configured, every notification request and the Telegram chat-discovery call go through the relay.
+
+### Relay Paths
+
+| Provider | Method | Path |
+| --- | --- | --- |
+| Discord webhook | `POST` | `/api/webhooks/<id>/<token>?thread_id=<n>` |
+| Discord bot | `POST` | `/api/v10/channels/<channel_id>/messages` |
+| Telegram send | `POST` | `/bot<token>/sendMessage` |
+| Telegram chat discovery | `GET` | `/bot<token>/getUpdates?limit=50` |
+
+The relay should pass the upstream HTTP status, body, and relevant headers straight back to Cadence without retrying inside the relay. When using EdgeOne Makers, choose a region outside mainland China (for example **Global excluding mainland China**) so the function can reach Telegram and Discord, then bind a custom domain with HTTPS.
 
 ---
 
