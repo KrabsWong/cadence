@@ -45,6 +45,7 @@ export interface Settings {
   installUpdatesOnQuit: boolean;
   notificationRelayUrl: string;
   notificationRelayKey: string;
+  reportBaseUrl: string;
   deviceName: string;
   /** Present only when the read failed and the defaults came back instead. */
   errorMessage?: string;
@@ -63,6 +64,7 @@ export interface SettingsPatch {
   installUpdatesOnQuit?: boolean;
   notificationRelayUrl?: string;
   notificationRelayKey?: string;
+  reportBaseUrl?: string;
   deviceName?: string;
 }
 
@@ -79,6 +81,7 @@ export const DEFAULT_SETTINGS: Settings = {
   installUpdatesOnQuit: true,
   notificationRelayUrl: "",
   notificationRelayKey: "",
+  reportBaseUrl: "",
   deviceName: "",
 };
 

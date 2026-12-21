@@ -309,6 +309,8 @@ pub mod setting_key {
     pub const INSTALL_UPDATES_ON_QUIT: &str = "install_updates_on_quit";
     pub const NOTIFICATION_RELAY_URL: &str = "notification_relay_url";
     pub const NOTIFICATION_RELAY_KEY: &str = "notification_relay_key";
+    pub const REPORT_BASE_URL: &str = "report_base_url";
+    pub const DEVICE_ID: &str = "device_id";
     pub const DEVICE_NAME: &str = "device_name";
 }
 
@@ -415,6 +417,11 @@ pub struct Settings {
     pub notification_relay_url: String,
     /// Optional shared key sent to the notification relay.
     pub notification_relay_key: String,
+    /// Optional base URL for hosted HTML reports; empty disables report hosting.
+    pub report_base_url: String,
+    /// Stable ASCII id identifying this device in hosted report paths.
+    #[serde(skip_serializing)]
+    pub device_id: String,
     /// Display name for this machine, included in notification cards.
     pub device_name: String,
 }
@@ -433,6 +440,8 @@ impl Default for Settings {
             install_updates_on_quit: true,
             notification_relay_url: String::new(),
             notification_relay_key: String::new(),
+            report_base_url: String::new(),
+            device_id: String::new(),
             device_name: crate::env::default_device_name(),
         }
     }
@@ -464,6 +473,8 @@ pub struct SettingsPatch {
     pub notification_relay_url: Option<String>,
     /// Optional shared key sent to the notification relay.
     pub notification_relay_key: Option<String>,
+    /// Optional base URL for hosted HTML reports.
+    pub report_base_url: Option<String>,
     /// Display name for this machine, included in notification cards.
     pub device_name: Option<String>,
 }
@@ -746,6 +757,14 @@ impl Db {
                 )));
             }
         }
+        if let Some(url) = &patch.report_base_url {
+            let url = url.trim();
+            if !url.is_empty() && !is_valid_report_base_url(url) {
+                return Err(DbError::Invalid(format!(
+                    "report base URL must start with https://: {url}"
+                )));
+            }
+        }
 
         let write = |key: &str, value: String| -> Result<(), DbError> {
             self.conn.execute(
@@ -789,6 +808,9 @@ impl Db {
         if let Some(value) = &patch.notification_relay_key {
             write(setting_key::NOTIFICATION_RELAY_KEY, value.trim().to_owned())?;
         }
+        if let Some(value) = &patch.report_base_url {
+            write(setting_key::REPORT_BASE_URL, value.trim().to_owned())?;
+        }
         if let Some(value) = &patch.device_name {
             write(
                 setting_key::DEVICE_NAME,
@@ -797,6 +819,39 @@ impl Db {
         }
 
         self.get_settings()
+    }
+
+    /// Returns this device's stable ASCII id, generating and storing one on
+    /// first use. An existing non-empty id is never rewritten.
+    pub fn ensure_device_id(&self) -> Result<String, DbError> {
+        let existing: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![setting_key::DEVICE_ID],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(value) = existing {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Ok(trimmed.to_owned());
+            }
+        }
+        let generated = uuid::Uuid::new_v4().simple().to_string();
+        let generated = generated.chars().take(12).collect::<String>();
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value
+              WHERE trim(settings.value) = ''",
+            params![setting_key::DEVICE_ID, generated],
+        )?;
+        let stored: String = self.conn.query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![setting_key::DEVICE_ID],
+            |row| row.get(0),
+        )?;
+        Ok(stored.trim().to_owned())
     }
 
     // ---- tasks ------------------------------------------------------------
@@ -1665,6 +1720,15 @@ fn apply_setting(settings: &mut Settings, key: &str, value: &str) {
         setting_key::NOTIFICATION_RELAY_KEY => {
             settings.notification_relay_key = value.trim().to_owned();
         }
+        setting_key::REPORT_BASE_URL => {
+            settings.report_base_url = value.trim().to_owned();
+        }
+        setting_key::DEVICE_ID => {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                settings.device_id = trimmed.to_owned();
+            }
+        }
         setting_key::DEVICE_NAME => {
             let normalized = crate::env::normalize_device_name(value);
             if !normalized.is_empty() {
@@ -1791,6 +1855,12 @@ pub fn is_valid_notification_relay_url(url: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether `url` is a report hosting base URL Cadence accepts. Unit tests
+/// may point at a loopback mock server over plain HTTP.
+pub fn is_valid_report_base_url(url: &str) -> bool {
+    is_valid_notification_relay_url(url)
 }
 
 fn validate_channel_fields(
@@ -2411,6 +2481,67 @@ mod tests {
             db.get_settings().unwrap().notification_relay_url,
             "http://127.0.0.1:18080"
         );
+    }
+
+    #[test]
+    fn report_base_url_roundtrips_trimmed_and_validates() {
+        let (_dir, db) = open_temp("settings-report");
+        assert_eq!(db.get_settings().unwrap().report_base_url, "");
+
+        let patch = parse_settings_patch(
+            r#"{"reportBaseUrl":"  https://cadence.krabs.wang  "}"#,
+        )
+        .unwrap();
+        let updated = db.update_settings(&patch).unwrap();
+        assert_eq!(updated.report_base_url, "https://cadence.krabs.wang");
+        let path = db.path().to_path_buf();
+        drop(db);
+        let reopened = Db::open(&path).unwrap();
+        assert_eq!(
+            reopened.get_settings().unwrap().report_base_url,
+            "https://cadence.krabs.wang"
+        );
+
+        for url in ["http://cadence.krabs.wang", "https://", "cadence.krabs.wang"] {
+            let patch = SettingsPatch {
+                report_base_url: Some(url.to_owned()),
+                ..SettingsPatch::default()
+            };
+            assert!(reopened.update_settings(&patch).is_err(), "expected rejection: {url}");
+        }
+        let loopback =
+            parse_settings_patch(r#"{"reportBaseUrl":" http://127.0.0.1:18080 "}"#).unwrap();
+        let settings = reopened.update_settings(&loopback).unwrap();
+        assert_eq!(settings.report_base_url, "http://127.0.0.1:18080");
+        let cleared = parse_settings_patch(r#"{"reportBaseUrl":"   "}"#).unwrap();
+        assert_eq!(reopened.update_settings(&cleared).unwrap().report_base_url, "");
+    }
+
+    #[test]
+    fn ensure_device_id_generates_once_and_stays_immutable() {
+        let (_dir, db) = open_temp("settings-device-id");
+        let generated = db.ensure_device_id().unwrap();
+        assert_eq!(generated.len(), 12);
+        assert!(generated
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch)));
+        assert_eq!(db.ensure_device_id().unwrap(), generated);
+        assert_eq!(db.get_settings().unwrap().device_id, generated);
+
+        let path = db.path().to_path_buf();
+        drop(db);
+        let reopened = Db::open(&path).unwrap();
+        assert_eq!(reopened.ensure_device_id().unwrap(), generated);
+
+        // An existing stored id is never rewritten.
+        reopened
+            .connection()
+            .execute(
+                "UPDATE settings SET value = ?1 WHERE key = ?2",
+                params!["fixed-device-id", setting_key::DEVICE_ID],
+            )
+            .unwrap();
+        assert_eq!(reopened.ensure_device_id().unwrap(), "fixed-device-id");
     }
 
     #[test]

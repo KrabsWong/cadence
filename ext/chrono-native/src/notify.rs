@@ -30,6 +30,9 @@ pub const TELEGRAM_API_BASE: &str = "https://api.telegram.org";
 /// The header carrying the user's shared key on every relayed request.
 pub const RELAY_KEY_HEADER: &str = "X-Cadence-Relay-Key";
 
+/// Error message returned by notification delivery and report upload helpers.
+pub type NotifyError = String;
+
 /// Optional notification relay: a base URL and an optional shared key.
 #[derive(Debug, Clone, Default)]
 pub struct RelayConfig {
@@ -107,6 +110,10 @@ pub fn trigger_matches(trigger_on: &str, status: &str) -> bool {
 /// Everything the notifier needs about one finished run.
 #[derive(Debug, Clone, Default)]
 pub struct RunNotificationPayload {
+    /// The task's id.
+    pub task_id: String,
+    /// The run's id.
+    pub run_id: String,
     /// The task's title.
     pub task_title: String,
     /// `success` or `failed`.
@@ -129,6 +136,10 @@ pub struct RunNotificationPayload {
     pub locale: String,
     /// The sender's device name, when one is configured or detected.
     pub device_name: Option<String>,
+    /// Stable ASCII device id used in hosted report paths.
+    pub device_id: Option<String>,
+    /// Hosted report URL returned by the report base URL, when uploaded.
+    pub report_url: Option<String>,
 }
 
 /// One embed field.
@@ -198,11 +209,11 @@ pub struct TelegramMessage {
     pub locale: String,
 }
 
-fn is_english(locale: &str) -> bool {
+pub(crate) fn is_english(locale: &str) -> bool {
     locale.trim().to_ascii_lowercase().starts_with("en")
 }
 
-fn localized(locale: &str, zh: &str, en: &str) -> String {
+pub(crate) fn localized(locale: &str, zh: &str, en: &str) -> String {
     if is_english(locale) {
         en.to_owned()
     } else {
@@ -381,8 +392,23 @@ fn summarize_payload(payload: &RunNotificationPayload, locale: &str) -> String {
     }
 }
 
+fn report_url_value(payload: &RunNotificationPayload) -> Option<&str> {
+    payload
+        .report_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+}
+
 fn build_discord_description(payload: &RunNotificationPayload, locale: &str) -> String {
-    summarize_payload(payload, locale)
+    let summary = summarize_payload(payload, locale);
+    match report_url_value(payload) {
+        Some(url) => format!(
+            "{summary}\n\n[{}]({url})",
+            localized(locale, "查看完整报告", "View full report")
+        ),
+        None => summary,
+    }
 }
 
 /// Escapes Telegram HTML while capping the escaped result to `max_chars`
@@ -602,11 +628,27 @@ pub fn build_telegram_run_message(payload: &RunNotificationPayload) -> TelegramM
     } else {
         None
     };
+    let report_line = report_url_value(payload).map(|url| {
+        format!(
+            "<a href=\"{}\">{}</a>",
+            escape_telegram_href(url),
+            escape_telegram_html(&localized(locale, "查看完整报告", "View full report"))
+        )
+    });
     let footer_len = footer_line
         .as_ref()
         .map(|footer| 2 + footer.chars().count())
         .unwrap_or(0);
-    let fixed_len = header.chars().count() + 1 + meta.chars().count() + 2 + footer_len;
+    let report_len = report_line
+        .as_ref()
+        .map(|link| 2 + link.chars().count())
+        .unwrap_or(0);
+    let fixed_len = header.chars().count()
+        + 1
+        + meta.chars().count()
+        + 2
+        + footer_len
+        + report_len;
     let budget = CARD_MAX_CHARS.saturating_sub(fixed_len);
     let body = build_telegram_body(payload, locale, budget);
     let mut html = format!("{header}\n{meta}");
@@ -617,6 +659,10 @@ pub fn build_telegram_run_message(payload: &RunNotificationPayload) -> TelegramM
     if let Some(footer) = footer_line {
         html.push_str("\n\n");
         html.push_str(&footer);
+    }
+    if let Some(report) = report_line {
+        html.push_str("\n\n");
+        html.push_str(&report);
     }
     TelegramMessage {
         html,
@@ -703,14 +749,14 @@ pub fn build_telegram_test_message_with_device_name(
     }
 }
 
-fn format_finished_at(finished_at: Option<i64>) -> String {
+pub(crate) fn format_finished_at(finished_at: Option<i64>) -> String {
     let moment = finished_at
         .and_then(|ms| Local.timestamp_millis_opt(ms).single())
         .unwrap_or_else(Local::now);
     moment.format("%Y-%m-%d %H:%M").to_string()
 }
 
-fn format_duration(duration_ms: Option<i64>, locale: &str) -> String {
+pub(crate) fn format_duration(duration_ms: Option<i64>, locale: &str) -> String {
     let Some(ms) = duration_ms else {
         return "—".to_owned();
     };
@@ -733,7 +779,7 @@ fn format_duration(duration_ms: Option<i64>, locale: &str) -> String {
     }
 }
 
-fn trigger_label(trigger_type: &str, locale: &str) -> String {
+pub(crate) fn trigger_label(trigger_type: &str, locale: &str) -> String {
     match trigger_type.trim() {
         "schedule" | "scheduled" => localized(locale, "定时", "Scheduled"),
         "manual" => localized(locale, "手动", "Manual"),
@@ -756,6 +802,95 @@ pub fn escape_telegram_html(text: &str) -> String {
         }
     }
     out
+}
+
+fn escape_telegram_href(url: &str) -> String {
+    escape_telegram_html(url).replace('"', "&quot;")
+}
+
+fn valid_hosted_report_url(url: &str) -> bool {
+    let usable = |rest: &str| !rest.is_empty() && !rest.chars().any(char::is_whitespace);
+    if let Some(rest) = url.strip_prefix("https://") {
+        return usable(rest);
+    }
+    #[cfg(test)]
+    {
+        if let Some(rest) = url
+            .strip_prefix("http://127.0.0.1")
+            .or_else(|| url.strip_prefix("http://localhost"))
+        {
+            return usable(rest);
+        }
+    }
+    false
+}
+
+/// Uploads one rendered HTML report to `report_base_url` via `POST /reports`
+/// and returns the public URL from the server's `{ "url": "..." }` response.
+pub fn upload_report_html(
+    report_base_url: &str,
+    relay_key: Option<&str>,
+    payload: &RunNotificationPayload,
+    html: &str,
+) -> Result<String, NotifyError> {
+    let base = report_base_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("report base URL is empty".to_owned());
+    }
+    let url = format!("{base}/reports");
+    let body = json!({
+        "device_id": payload
+            .device_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or(""),
+        "device_name": payload
+            .device_name
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or(""),
+        "task_id": payload.task_id.trim(),
+        "run_id": payload.run_id.trim(),
+        "timestamp": payload
+            .finished_at
+            .unwrap_or_else(|| Local::now().timestamp_millis()),
+        "content_type": "text/html; charset=utf-8",
+        "content": html,
+    });
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(15))
+        .build();
+    let mut request = agent
+        .post(&url)
+        .set("Content-Type", "application/json")
+        .set("User-Agent", DISCORD_USER_AGENT);
+    if let Some(key) = relay_key.map(str::trim).filter(|key| !key.is_empty()) {
+        request = request.set(RELAY_KEY_HEADER, key);
+    }
+    let response = match request.send_bytes(body.to_string().as_bytes()) {
+        Ok(response) => response,
+        Err(ureq::Error::Status(code, _)) => {
+            return Err(format!("report host rejected the upload (HTTP {code})"));
+        }
+        Err(ureq::Error::Transport(error)) => {
+            return Err(format!("could not reach report host: {error}"));
+        }
+    };
+    let text = response
+        .into_string()
+        .map_err(|error| format!("could not read report upload response: {error}"))?;
+    let parsed: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("report upload returned unreadable JSON: {error}"))?;
+    let uploaded_url = parsed
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| "report upload response omitted url".to_owned())?;
+    if !valid_hosted_report_url(uploaded_url) {
+        return Err(format!("report upload returned an invalid url: {uploaded_url}"));
+    }
+    Ok(uploaded_url.to_owned())
 }
 
 fn parse_retry_after(body: &str) -> f64 {
@@ -1669,6 +1804,10 @@ mod tests {
             summary_line: Some("共 2 行数据".to_owned()),
             schedule_human: None,
             locale: "zh-CN".to_owned(),
+            task_id: String::new(),
+            run_id: String::new(),
+            device_id: None,
+            report_url: None,
             device_name: None,
         }
     }
@@ -1699,6 +1838,10 @@ mod tests {
             summary_line: Some("隔夜大盘概览".to_owned()),
             schedule_human: None,
             locale: "en".to_owned(),
+            task_id: String::new(),
+            run_id: String::new(),
+            device_id: None,
+            report_url: None,
             device_name: None,
         }
     }
@@ -1716,6 +1859,10 @@ mod tests {
             summary_line: None,
             schedule_human: None,
             locale: "en".to_owned(),
+            task_id: String::new(),
+            run_id: String::new(),
+            device_id: None,
+            report_url: None,
             device_name: None,
         }
     }
@@ -1777,6 +1924,10 @@ mod tests {
             summary_line: None,
             schedule_human: None,
             locale: "zh-CN".to_owned(),
+            task_id: String::new(),
+            run_id: String::new(),
+            device_id: None,
+            report_url: None,
             device_name: None,
         };
 
@@ -1823,6 +1974,10 @@ mod tests {
             summary_line: None,
             schedule_human: None,
             locale: "en".to_owned(),
+            task_id: String::new(),
+            run_id: String::new(),
+            device_id: None,
+            report_url: None,
             device_name: None,
         };
         let embed = build_run_embed(&payload);
@@ -1870,6 +2025,10 @@ mod tests {
             summary_line: None,
             schedule_human: None,
             locale: "zh-CN".to_owned(),
+            task_id: String::new(),
+            run_id: String::new(),
+            device_id: None,
+            report_url: None,
             device_name: None,
         };
         let summary = summarize_payload(&payload, "zh-CN");
@@ -1912,6 +2071,10 @@ mod tests {
             summary_line: None,
             schedule_human: None,
             locale: "zh-CN".to_owned(),
+            task_id: String::new(),
+            run_id: String::new(),
+            device_id: None,
+            report_url: None,
             device_name: None,
         };
         let message = build_run_message(&payload);
@@ -2269,6 +2432,10 @@ mod tests {
             summary_line: None,
             schedule_human: None,
             locale: "en".to_owned(),
+            task_id: String::new(),
+            run_id: String::new(),
+            device_id: None,
+            report_url: None,
             device_name: None,
         };
         deliver_notification_with_api(&channel, "@my_channel", &payload, server.url())
@@ -2753,6 +2920,98 @@ mod tests {
         let body: Value = serde_json::from_str(&telegram_server.next().body).unwrap();
         let text = body["text"].as_str().unwrap();
         assert!(text.ends_with("<i>Trigger: Test · Office &amp; Co</i>"));
+    }
+
+    #[test]
+    fn upload_report_html_posts_json_with_relay_key_and_returns_url() {
+        let server = MockServer::start(vec![(
+            200,
+            json!({"url": "https://cadence.krabs.wang/reports/abc/task/20260101-000000-deadbeef.html"})
+                .to_string(),
+        )]);
+        let mut payload = report_payload();
+        payload.task_id = "task-42".to_owned();
+        payload.run_id = "run-7".to_owned();
+        payload.device_id = Some("abc123def456".to_owned());
+        payload.device_name = Some("Home Mac".to_owned());
+        let url = upload_report_html(
+            &format!("{}/", server.url()),
+            Some("  relay-secret  "),
+            &payload,
+            "<!DOCTYPE html><p>report</p>",
+        )
+        .expect("upload succeeds");
+        assert_eq!(
+            url,
+            "https://cadence.krabs.wang/reports/abc/task/20260101-000000-deadbeef.html"
+        );
+
+        let request = server.next();
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url, "/reports");
+        assert_eq!(request.header("x-cadence-relay-key"), Some("relay-secret"));
+        let content_type = request.header("content-type").unwrap_or("");
+        assert!(content_type.starts_with("application/json"));
+        let body: Value = serde_json::from_str(&request.body).expect("valid JSON body");
+        assert_eq!(body["device_id"], "abc123def456");
+        assert_eq!(body["device_name"], "Home Mac");
+        assert_eq!(body["task_id"], "task-42");
+        assert_eq!(body["run_id"], "run-7");
+        assert_eq!(body["content_type"], "text/html; charset=utf-8");
+        assert_eq!(body["content"], "<!DOCTYPE html><p>report</p>");
+        assert!(body["timestamp"].is_number());
+    }
+
+    #[test]
+    fn upload_report_html_omits_blank_key_and_rejects_bad_responses() {
+        let server = MockServer::start(vec![(200, json!({"url": "http://example.com/x"}).to_string())]);
+        let mut payload = report_payload();
+        payload.task_id = "task-1".to_owned();
+        payload.device_id = Some("dev".to_owned());
+        let error = upload_report_html(&server.url(), Some("   "), &payload, "<p>x</p>")
+            .expect_err("non-https response url is rejected");
+        assert!(error.contains("invalid url"), "unexpected error: {error}");
+        let request = server.next();
+        assert_eq!(request.header("x-cadence-relay-key"), None);
+
+        let status_server = MockServer::start(vec![(500, "{}".to_owned())]);
+        assert!(upload_report_html(&status_server.url(), None, &payload, "<p>x</p>").is_err());
+    }
+
+    #[test]
+    fn telegram_and_discord_cards_include_hosted_report_links() {
+        let mut payload = report_payload();
+        payload.report_url = Some("https://cadence.krabs.wang/reports/a/b/c.html?x=1&y=2".to_owned());
+        let telegram = build_telegram_run_message(&payload);
+        assert!(telegram.html.ends_with(
+            "<a href=\"https://cadence.krabs.wang/reports/a/b/c.html?x=1&amp;y=2\">View full report</a>"
+        ));
+        assert!(telegram.html.chars().count() <= CARD_MAX_CHARS);
+
+        let embed = build_run_embed(&payload);
+        assert!(embed.description.ends_with(
+            "[View full report](https://cadence.krabs.wang/reports/a/b/c.html?x=1&y=2)"
+        ));
+
+        payload.locale = "zh-CN".to_owned();
+        payload.report_url = Some("https://cadence.krabs.wang/reports/a/b/\"onmouseover.html".to_owned());
+        let telegram = build_telegram_run_message(&payload);
+        assert!(telegram.html.contains(">查看完整报告</a>"));
+        assert!(telegram.html.contains("&quot;onmouseover"));
+        assert!(!telegram.html.contains("\"onmouseover"));
+        assert!(build_run_embed(&payload)
+            .description
+            .contains("[查看完整报告]("));
+
+        // A very long summary still leaves room for the report link.
+        payload.locale = "en".to_owned();
+        payload.result_type = Some("markdown".to_owned());
+        payload.result_payload = Some("长".repeat(5_000));
+        payload.summary_line = None;
+        payload.device_name = Some("环".repeat(64));
+        let bounded = build_telegram_run_message(&payload);
+        assert!(bounded.html.chars().count() <= CARD_MAX_CHARS);
+        assert!(bounded.html.ends_with("</a>"));
     }
 
 }

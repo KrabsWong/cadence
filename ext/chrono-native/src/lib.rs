@@ -13,6 +13,7 @@ mod db;
 mod env;
 mod notify;
 mod opencode;
+mod report_html;
 mod scheduler;
 mod webhook;
 
@@ -71,6 +72,28 @@ pub(crate) fn notification_relay() -> Option<notify::RelayConfig> {
         url,
         key: settings.notification_relay_key.trim().to_owned(),
     })
+}
+
+/// The configured report hosting base URL, or `None` when hosting is disabled.
+pub(crate) fn report_base_url() -> Option<String> {
+    let settings = with_db(|db| db.get_settings()).ok()?;
+    let url = settings.report_base_url.trim().to_owned();
+    if url.is_empty() { None } else { Some(url) }
+}
+
+/// The shared relay key used by both the notification relay and report upload.
+pub(crate) fn notification_relay_key() -> Option<String> {
+    let settings = with_db(|db| db.get_settings()).ok()?;
+    let key = settings.notification_relay_key.trim().to_owned();
+    if key.is_empty() { None } else { Some(key) }
+}
+
+/// This device's stable report-path id, generating one on first use.
+pub(crate) fn ensure_device_id() -> Option<String> {
+    with_db(|db| db.ensure_device_id())
+        .ok()
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
 }
 
 /// The device name notifications carry: the saved setting, falling back

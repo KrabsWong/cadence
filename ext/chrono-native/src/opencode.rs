@@ -2358,7 +2358,9 @@ impl ExecutionManager {
         else {
             return;
         };
-        let payload = crate::notify::RunNotificationPayload {
+        let mut payload = crate::notify::RunNotificationPayload {
+            task_id,
+            run_id,
             task_title,
             status,
             trigger_type,
@@ -2370,7 +2372,30 @@ impl ExecutionManager {
             schedule_human,
             locale,
             device_name: crate::device_name(),
+            device_id: crate::ensure_device_id(),
+            report_url: None,
         };
+        if !targets.is_empty() {
+            let has_result = payload
+                .result_payload
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|result| !result.is_empty());
+            if has_result {
+                if let Some(report_base_url) = crate::report_base_url() {
+                    let html = crate::report_html::render_report_html(&payload);
+                    let relay_key = crate::notification_relay_key();
+                    if let Ok(url) = crate::notify::upload_report_html(
+                        &report_base_url,
+                        relay_key.as_deref(),
+                        &payload,
+                        &html,
+                    ) {
+                        payload.report_url = Some(url);
+                    }
+                }
+            }
+        }
         let relay = crate::notification_relay();
         for (channel, target_override) in targets {
             let _ = crate::notify::deliver_notification_with_relay(

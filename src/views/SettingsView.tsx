@@ -731,8 +731,10 @@ function DeviceNameField() {
 function NotificationRelayFields() {
   const urlDraft = signal((currentSettings().notificationRelayUrl ?? "").trim());
   const keyDraft = signal((currentSettings().notificationRelayKey ?? "").trim());
+  const reportUrlDraft = signal((currentSettings().reportBaseUrl ?? "").trim());
   let urlTimer: number | undefined;
   let keyTimer: number | undefined;
+  let reportUrlTimer: number | undefined;
 
   function commitUrl(showInvalid: boolean): void {
     const value = urlDraft().trim();
@@ -790,6 +792,39 @@ function NotificationRelayFields() {
     }, 60);
   }
 
+  function commitReportUrl(showInvalid: boolean): void {
+    const value = reportUrlDraft().trim();
+    const current = (currentSettings().reportBaseUrl ?? "").trim();
+    reportUrlDraft.set(value);
+    if (value === current) return;
+    if (!relayUrlLooksValid(value)) {
+      if (showInvalid) {
+        reportUrlDraft.set(current);
+        showToast(t("settingsReportBaseUrlInvalid"));
+      }
+      return;
+    }
+    void updateSettings({ reportBaseUrl: value });
+  }
+
+  function flushReportUrl(): void {
+    if (reportUrlTimer !== undefined) clearTimeout(reportUrlTimer);
+    reportUrlTimer = undefined;
+    commitReportUrl(true);
+  }
+
+  function changeReportUrl(raw: string): void {
+    reportUrlDraft.set(raw);
+    if (reportUrlTimer !== undefined) clearTimeout(reportUrlTimer);
+    reportUrlTimer = undefined;
+    if (relayUrlLooksValid(raw.trim())) {
+      reportUrlTimer = setTimeout(() => {
+        reportUrlTimer = undefined;
+        commitReportUrl(false);
+      }, 60);
+    }
+  }
+
   return (
     <View testID="settings-notification-relay" style={relayFieldsStyle()}>
       <View style={relayFieldStyle()}>
@@ -819,6 +854,20 @@ function NotificationRelayFields() {
           style={relayInputStyle()}
         />
         <Text style={relayTipStyle()}>{t("settingsNotificationRelayKeyDesc")}</Text>
+      </View>
+      <View testID="settings-report-base-url" style={relayFieldStyle()}>
+        <Text style={relayLabelStyle()}>{t("settingsReportBaseUrl")}</Text>
+        <Input
+          testID="settings-report-base-url-input"
+          value={reportUrlDraft()}
+          placeholder={t("settingsReportBaseUrlPlaceholder")}
+          accessibilityLabel={t("settingsReportBaseUrl")}
+          onChange={(event) => changeReportUrl(event.value)}
+          onBlur={flushReportUrl}
+          onSubmit={() => flushReportUrl()}
+          style={relayInputStyle()}
+        />
+        <Text style={relayTipStyle()}>{t("settingsReportBaseUrlDesc")}</Text>
       </View>
     </View>
   );
