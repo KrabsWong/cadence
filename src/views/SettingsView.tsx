@@ -7,7 +7,7 @@
  * inside JSX expressions only, so each binding follows the store on its own.
  */
 
-import { Image, Scroll, Text, View, signal } from "nsh";
+import { Image, Scroll, Text, View, effect, signal } from "nsh";
 import type { ImageAsset, ImageStyle, InputStyle } from "nsh";
 import { Button, Input, Popover, Progress, Select, Switch, Tab, Tabs, Tooltip } from "nsh/base";
 import { t } from "nsh/i18n";
@@ -417,6 +417,8 @@ export default function SettingsView() {
               <Segment value="dark" label={t("themeDark")} />
             </SegmentTrack>
           </Row>
+          <View style={insetDividerStyle()} />
+          <DeviceNameField />
         </Section>
 
         <UpdateSection />
@@ -661,6 +663,67 @@ function relayUrlLooksValid(value: string): boolean {
   return (
     value.length === 0 ||
     (value.startsWith("https://") && value.length > 8 && !/\s/.test(value))
+  );
+}
+
+/** Device name carried by notifications: drafts stay local, then save after a beat or on blur. */
+function DeviceNameField() {
+  const draft = signal((currentSettings().deviceName ?? "").trim());
+  const focused = signal(false);
+  let saveTimer: number | undefined;
+
+  // Settings arrive asynchronously; follow the saved value (including the
+  // default machine name restored by clearing) whenever the field is not focused.
+  effect(() => {
+    const latest = (currentSettings().deviceName ?? "").trim();
+    if (!focused()) {
+      draft.set(latest);
+    }
+  });
+
+  function commit(): void {
+    const raw = draft();
+    const value = raw.trim();
+    const current = (currentSettings().deviceName ?? "").trim();
+    if (value !== raw) draft.set(value);
+    if (value === current) return;
+    void updateSettings({ deviceName: value });
+  }
+
+  function flush(): void {
+    if (saveTimer !== undefined) clearTimeout(saveTimer);
+    saveTimer = undefined;
+    commit();
+    focused.set(false);
+  }
+
+  function changeDeviceName(raw: string): void {
+    draft.set(raw);
+    if (saveTimer !== undefined) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = undefined;
+      commit();
+    }, 60);
+  }
+
+  return (
+    <View testID="settings-device-name" style={relayFieldsStyle()}>
+      <View style={relayFieldStyle()}>
+        <Text style={relayLabelStyle()}>{t("settingsDeviceName")}</Text>
+        <Input
+          testID="settings-device-name-input"
+          value={draft()}
+          placeholder={t("settingsDeviceNamePlaceholder")}
+          accessibilityLabel={t("settingsDeviceName")}
+          onFocus={() => focused.set(true)}
+          onChange={(event) => changeDeviceName(event.value)}
+          onBlur={flush}
+          onSubmit={() => flush()}
+          style={relayInputStyle()}
+        />
+        <Text style={relayTipStyle()}>{t("settingsDeviceNameDesc")}</Text>
+      </View>
+    </View>
   );
 }
 

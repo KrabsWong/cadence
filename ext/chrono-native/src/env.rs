@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
 
@@ -20,6 +20,97 @@ pub const FALLBACK_OPENCODE_PATHS: &[&str] =
 
 /// Where the Ego Lite app bundle is looked for on macOS.
 pub const EGO_LITE_APP: &str = "/Applications/Ego Lite.app";
+
+
+/// The longest device name Cadence stores and displays.
+pub const DEVICE_NAME_MAX_CHARS: usize = 64;
+
+/// Normalizes a user-entered or detected device name: trims whitespace,
+/// drops control characters, collapses whitespace, and caps the result to
+/// [`DEVICE_NAME_MAX_CHARS`] characters on a UTF-8-safe boundary.
+pub fn normalize_device_name(raw: &str) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch.is_control() {
+            if ch.is_whitespace() && !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            if count >= DEVICE_NAME_MAX_CHARS {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        if count >= DEVICE_NAME_MAX_CHARS {
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out
+}
+
+fn command_stdout(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program).args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn detect_device_name() -> String {
+    #[cfg(target_os = "macos")]
+    if let Some(name) = command_stdout("scutil", &["--get", "ComputerName"]) {
+        let normalized = normalize_device_name(&name);
+        if !normalized.is_empty() {
+            return normalized;
+        }
+    }
+
+    if let Some(name) = command_stdout("hostname", &["-s"]) {
+        let normalized = normalize_device_name(&name);
+        if !normalized.is_empty() {
+            return normalized;
+        }
+    }
+
+    if let Some(name) = command_stdout("hostname", &[]) {
+        let stripped = name.trim().trim_end_matches(".local");
+        let normalized = normalize_device_name(stripped);
+        if !normalized.is_empty() {
+            return normalized;
+        }
+    }
+
+    if let Ok(name) = std::env::var("HOSTNAME") {
+        let normalized = normalize_device_name(&name);
+        if !normalized.is_empty() {
+            return normalized;
+        }
+    }
+
+    String::new()
+}
+
+/// The machine's default device name, detected once per process.
+pub fn default_device_name() -> String {
+    static DEVICE_NAME: OnceLock<String> = OnceLock::new();
+    DEVICE_NAME
+        .get_or_init(detect_device_name)
+        .clone()
+}
 
 /// What [`check_environment`] found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -555,4 +646,44 @@ opencode-go/deepseek-v4.1-flash
             assert!(list_models_cached(&cache, false, Some(&missing)).is_err());
         }
     }
+    #[test]
+    fn normalize_device_name_trims_collapses_whitespace_and_drops_controls() {
+        assert_eq!(normalize_device_name(""), "");
+        assert_eq!(normalize_device_name("   \t\n  "), "");
+        assert_eq!(
+            normalize_device_name("  Home\t  Mac\n mini  "),
+            "Home Mac mini"
+        );
+        assert_eq!(
+            normalize_device_name("A\u{0000}B\u{0007}C\u{001f}D"),
+            "ABCD"
+        );
+        assert_eq!(
+            normalize_device_name("Home\u{000b}Mac"),
+            "Home Mac"
+        );
+    }
+
+    #[test]
+    fn normalize_device_name_caps_utf8_safely_at_64_chars() {
+        let long = "长".repeat(100);
+        let normalized = normalize_device_name(&long);
+        assert_eq!(normalized.chars().count(), DEVICE_NAME_MAX_CHARS);
+        assert!(normalized.chars().all(|ch| ch == '长'));
+
+        let mixed = format!("{}é{}", "a".repeat(60), "b".repeat(20));
+        let normalized = normalize_device_name(&mixed);
+        assert_eq!(normalized.chars().count(), DEVICE_NAME_MAX_CHARS);
+        assert_eq!(normalized, format!("{}é{}", "a".repeat(60), "bbb"));
+        assert!(normalized.is_char_boundary(normalized.len()));
+    }
+
+    #[test]
+    fn default_device_name_is_bounded_and_normalized() {
+        let device_name = default_device_name();
+        assert_eq!(device_name, normalize_device_name(&device_name));
+        assert!(device_name.chars().count() <= DEVICE_NAME_MAX_CHARS);
+        assert_eq!(default_device_name(), device_name);
+    }
+
 }

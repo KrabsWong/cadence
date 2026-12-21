@@ -254,6 +254,8 @@ function launch(
     autoDownloadUpdates?: boolean;
     /** Whether a downloaded update installs when the app quits. */
     installUpdatesOnQuit?: boolean;
+    /** The device name the stored settings start in. */
+    deviceName?: string;
     /** Overrides for the `nsh/updater` stand-in; `shellInfo` is a sync value. */
     updater?: {
       shellInfo?:
@@ -292,6 +294,7 @@ function launch(
     webhookPort: 19820,
     autoDownloadUpdates: options.autoDownloadUpdates ?? true,
     installUpdatesOnQuit: options.installUpdatesOnQuit ?? true,
+    deviceName: options.deviceName ?? "",
   };
 
 
@@ -2421,6 +2424,32 @@ test("switching the language updates the interface", async () => {
   await app.press("id:settings-back");
   await app.waitUntil(() => !app.shows("id:settings-view"));
   expect(app.texts()).toContain("Tasks");
+});
+
+test("shows and saves the device name in Settings", async () => {
+  const patches: Array<Record<string, unknown>> = [];
+  const app = await launch(true, [], [], {
+    deviceName: "Home Mac mini",
+    onSettingsPatch: (patch) => patches.push(patch),
+  });
+  await app.wait(100);
+
+  await app.press("id:nav-settings-btn");
+  await app.waitFor("id:settings-view");
+  expect(app.shows("id:settings-device-name")).toBe(true);
+  expect(app.value("id:settings-device-name-input")).toBe("Home Mac mini");
+
+  await app.type("id:settings-device-name-input", " Office");
+  await app.waitUntil(() =>
+    patches.some((patch) => patch.deviceName === "Home Mac mini Office"),
+  );
+  expect(app.value("id:settings-device-name-input")).toBe("Home Mac mini Office");
+
+  await app.clear("id:settings-device-name-input");
+  await app.type("id:settings-device-name-input", "深圳 MacBook");
+  await app.waitUntil(() =>
+    patches.some((patch) => patch.deviceName === "深圳 MacBook"),
+  );
 });
 
 test("creates a routine from the original document and a polished plan", async () => {

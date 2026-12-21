@@ -45,6 +45,7 @@ export interface Settings {
   installUpdatesOnQuit: boolean;
   notificationRelayUrl: string;
   notificationRelayKey: string;
+  deviceName: string;
   /** Present only when the read failed and the defaults came back instead. */
   errorMessage?: string;
 }
@@ -62,6 +63,7 @@ export interface SettingsPatch {
   installUpdatesOnQuit?: boolean;
   notificationRelayUrl?: string;
   notificationRelayKey?: string;
+  deviceName?: string;
 }
 
 /** What Cadence shows before anything was saved (mirrors `Settings::default`). */
@@ -77,6 +79,7 @@ export const DEFAULT_SETTINGS: Settings = {
   installUpdatesOnQuit: true,
   notificationRelayUrl: "",
   notificationRelayKey: "",
+  deviceName: "",
 };
 
 /* ------------------------------------------------------------------ */

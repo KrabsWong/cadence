@@ -73,6 +73,25 @@ pub(crate) fn notification_relay() -> Option<notify::RelayConfig> {
     })
 }
 
+/// The device name notifications carry: the saved setting, falling back
+/// to this machine's name when it is empty. `None` when neither is available.
+pub(crate) fn device_name() -> Option<String> {
+    let configured = with_db(|db| db.get_settings())
+        .map(|settings| settings.device_name)
+        .unwrap_or_default();
+    let device_name = if configured.trim().is_empty() {
+        env::default_device_name()
+    } else {
+        configured
+    };
+    let trimmed = device_name.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
 fn fill_webhook_urls(tasks: &mut [db::TaskItem], port: u16) {
     for task in tasks {
         task.webhook_url = db::webhook_url(port, &task.webhook_token);
@@ -631,14 +650,16 @@ impl ChronoCore {
         let id_for_thread = job_id.clone();
         std::thread::spawn(move || {
             let locale = effective_locale(&locale);
+            let device_name = device_name();
             let result = match with_db(|db| db.get_notification_channel(&channel_id)) {
                 Ok(Some(channel)) => {
                     let relay = notification_relay();
-                    match notify::send_test_notification_with_relay(
+                    match notify::send_test_notification_with_relay_and_device_name(
                         &channel,
                         &target_override,
                         &locale,
                         relay.as_ref(),
+                        device_name.as_deref(),
                     ) {
                         Ok(()) => json!({ "ok": true }).to_string(),
                         Err(message) => {

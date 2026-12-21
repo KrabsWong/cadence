@@ -127,6 +127,8 @@ pub struct RunNotificationPayload {
     pub schedule_human: Option<String>,
     /// The UI locale (`zh-CN` or `en`).
     pub locale: String,
+    /// The sender's device name, when one is configured or detected.
+    pub device_name: Option<String>,
 }
 
 /// One embed field.
@@ -456,7 +458,38 @@ fn trigger_value(trigger_type: &str, schedule: Option<&str>, locale: &str) -> St
     base
 }
 
-fn footer_text(locale: &str, scheduled: bool, schedule: Option<&str>) -> String {
+fn trimmed_device_name(device_name: Option<&str>) -> Option<&str> {
+    device_name
+        .map(str::trim)
+        .filter(|device_name| !device_name.is_empty())
+}
+
+fn device_name_value(payload: &RunNotificationPayload) -> Option<&str> {
+    trimmed_device_name(payload.device_name.as_deref())
+}
+
+fn footer_text(
+    locale: &str,
+    scheduled: bool,
+    schedule: Option<&str>,
+    device_name: Option<&str>,
+) -> String {
+    if let Some(device_name) = device_name {
+        if !scheduled {
+            if let Some(schedule) = schedule {
+                return localized(
+                    locale,
+                    &format!("Cadence · {device_name} · {schedule} · 打开应用查看完整内容"),
+                    &format!("Cadence · {device_name} · {schedule} · Open Cadence for full details"),
+                );
+            }
+        }
+        return localized(
+            locale,
+            &format!("Cadence · {device_name} · 打开应用查看完整内容"),
+            &format!("Cadence · {device_name} · Open Cadence for full details"),
+        );
+    }
     if !scheduled {
         if let Some(schedule) = schedule {
             return localized(
@@ -477,6 +510,7 @@ fn build_discord_embed(payload: &RunNotificationPayload) -> DiscordEmbed {
     let locale = normalized_locale(&payload.locale);
     let schedule = schedule_value(payload);
     let scheduled = is_scheduled_trigger(&payload.trigger_type);
+    let device_name = device_name_value(payload);
     let success = status_is_success(&payload.status);
     let indicator = if success { "✅" } else { "❌" };
     let title_text = display_title(&payload.task_title);
@@ -506,7 +540,7 @@ fn build_discord_embed(payload: &RunNotificationPayload) -> DiscordEmbed {
                 inline: true,
             },
         ],
-        footer: footer_text(locale, scheduled, schedule),
+        footer: footer_text(locale, scheduled, schedule, device_name),
     }
 }
 
@@ -529,6 +563,7 @@ pub fn build_telegram_run_message(payload: &RunNotificationPayload) -> TelegramM
     let locale = normalized_locale(&payload.locale);
     let schedule = schedule_value(payload);
     let scheduled = is_scheduled_trigger(&payload.trigger_type);
+    let device_name = device_name_value(payload);
     let success = status_is_success(&payload.status);
     let indicator = if success { "✅" } else { "❌" };
     let title_text = display_title(&payload.task_title);
@@ -545,12 +580,21 @@ pub fn build_telegram_run_message(payload: &RunNotificationPayload) -> TelegramM
         escape_telegram_html(&title_text),
         escape_telegram_html(&status_label)
     );
-    let meta = format!(
-        "<i>{} · {} · {}</i>",
-        escape_telegram_html(&finished_at),
-        escape_telegram_html(&trigger_value),
-        escape_telegram_html(&duration_value)
-    );
+    let meta = match device_name {
+        Some(device_name) => format!(
+            "<i>{} · {} · {} · {}</i>",
+            escape_telegram_html(&finished_at),
+            escape_telegram_html(&trigger_value),
+            escape_telegram_html(&duration_value),
+            escape_telegram_html(device_name)
+        ),
+        None => format!(
+            "<i>{} · {} · {}</i>",
+            escape_telegram_html(&finished_at),
+            escape_telegram_html(&trigger_value),
+            escape_telegram_html(&duration_value)
+        ),
+    };
     let footer_line = if !scheduled {
         schedule.map(|schedule| {
             format!("<i>Cadence · {}</i>", escape_telegram_html(schedule))
@@ -581,19 +625,41 @@ pub fn build_telegram_run_message(payload: &RunNotificationPayload) -> TelegramM
 }
 
 /// Builds the bilingual test message shown when the user presses Test.
+#[allow(dead_code)]
 pub fn build_test_message(locale: &str) -> DiscordMessage {
+    build_test_message_with_device_name(locale, None)
+}
+
+/// Like [`build_test_message`], naming the sending device when one is known.
+pub fn build_test_message_with_device_name(
+    locale: &str,
+    device_name: Option<&str>,
+) -> DiscordMessage {
     let locale = normalized_locale(locale);
+    let device_name = trimmed_device_name(device_name);
+    let mut fields = vec![DiscordEmbedField {
+        name: localized(locale, "触发方式", "Trigger"),
+        value: localized(locale, "测试", "Test"),
+        inline: true,
+    }];
+    if let Some(device_name) = device_name {
+        fields.push(DiscordEmbedField {
+            name: localized(locale, "设备", "Device"),
+            value: device_name.to_owned(),
+            inline: true,
+        });
+    }
+    let footer = match device_name {
+        Some(device_name) => format!("{DISCORD_USERNAME} · {device_name}"),
+        None => DISCORD_USERNAME.to_owned(),
+    };
     DiscordMessage {
         embed: DiscordEmbed {
             title: "✅ Cadence 测试通知 / Test Notification".to_owned(),
             description: "通知渠道已配置成功，任务完成时你会在这里收到结果。\n\nYour notification channel is working — routine results will arrive here.".to_owned(),
             color: SUCCESS_COLOR,
-            fields: vec![DiscordEmbedField {
-                name: localized(locale, "触发方式", "Trigger"),
-                value: localized(locale, "测试", "Test"),
-                inline: true,
-            }],
-            footer: DISCORD_USERNAME.to_owned(),
+            fields,
+            footer,
         },
         locale: locale.to_owned(),
     }
@@ -601,14 +667,37 @@ pub fn build_test_message(locale: &str) -> DiscordMessage {
 
 /// Builds the bilingual HTML test message shown when the user presses Test
 /// on a Telegram channel.
+#[allow(dead_code)]
 pub fn build_telegram_test_message(locale: &str) -> TelegramMessage {
+    build_telegram_test_message_with_device_name(locale, None)
+}
+
+/// Like [`build_telegram_test_message`], naming the sending device when one
+/// is known.
+pub fn build_telegram_test_message_with_device_name(
+    locale: &str,
+    device_name: Option<&str>,
+) -> TelegramMessage {
     let locale = normalized_locale(locale);
     let trigger = localized(locale, "测试", "Test");
+    let trigger_label = localized(locale, "触发", "Trigger");
+    let device_name = trimmed_device_name(device_name);
+    let meta = match device_name {
+        Some(device_name) => format!(
+            "<i>{}: {} · {}</i>",
+            escape_telegram_html(&trigger_label),
+            escape_telegram_html(&trigger),
+            escape_telegram_html(device_name)
+        ),
+        None => format!(
+            "<i>{}: {}</i>",
+            escape_telegram_html(&trigger_label),
+            escape_telegram_html(&trigger)
+        ),
+    };
     TelegramMessage {
         html: format!(
-            "<b>✅ Cadence 测试通知 / Test Notification</b>\n\n通知渠道已配置成功，任务完成时你会在这里收到结果。\n\nYour notification channel is working — routine results will arrive here.\n\n<i>{}: {}</i>",
-            escape_telegram_html(&localized(locale, "触发", "Trigger")),
-            escape_telegram_html(&trigger)
+            "<b>✅ Cadence 测试通知 / Test Notification</b>\n\n通知渠道已配置成功，任务完成时你会在这里收到结果。\n\nYour notification channel is working — routine results will arrive here.\n\n{meta}"
         ),
         locale: locale.to_owned(),
     }
@@ -1255,6 +1344,25 @@ pub fn send_test_notification(
     send_test_notification_with_relay(channel, target_override, locale, None)
 }
 
+/// Like [`send_test_notification`], naming the sending device when one is
+/// known.
+#[allow(dead_code)]
+pub fn send_test_notification_with_device_name(
+    channel: &NotificationChannel,
+    target_override: &str,
+    locale: &str,
+    device_name: Option<&str>,
+) -> Result<(), String> {
+    send_test_notification_with_api_and_relay(
+        channel,
+        target_override,
+        locale,
+        default_api_base(&channel.kind),
+        None,
+        device_name,
+    )
+}
+
 /// Like [`send_test_notification`], routing the test through `relay` when one
 /// is configured.
 pub fn send_test_notification_with_relay(
@@ -1263,12 +1371,31 @@ pub fn send_test_notification_with_relay(
     locale: &str,
     relay: Option<&RelayConfig>,
 ) -> Result<(), String> {
+    send_test_notification_with_relay_and_device_name(
+        channel,
+        target_override,
+        locale,
+        relay,
+        None,
+    )
+}
+
+/// Like [`send_test_notification_with_relay`], naming the sending device when
+/// one is known.
+pub fn send_test_notification_with_relay_and_device_name(
+    channel: &NotificationChannel,
+    target_override: &str,
+    locale: &str,
+    relay: Option<&RelayConfig>,
+    device_name: Option<&str>,
+) -> Result<(), String> {
     send_test_notification_with_api_and_relay(
         channel,
         target_override,
         locale,
         default_api_base(&channel.kind),
         relay,
+        device_name,
     )
 }
 
@@ -1281,7 +1408,32 @@ pub fn send_test_notification_with_api(
     locale: &str,
     api_base: &str,
 ) -> Result<(), String> {
-    send_test_notification_with_api_and_relay(channel, target_override, locale, api_base, None)
+    send_test_notification_with_api_and_relay(
+        channel,
+        target_override,
+        locale,
+        api_base,
+        None,
+        None,
+    )
+}
+
+#[allow(dead_code)]
+fn send_test_notification_with_api_and_device_name(
+    channel: &NotificationChannel,
+    target_override: &str,
+    locale: &str,
+    api_base: &str,
+    device_name: Option<&str>,
+) -> Result<(), String> {
+    send_test_notification_with_api_and_relay(
+        channel,
+        target_override,
+        locale,
+        api_base,
+        None,
+        device_name,
+    )
 }
 
 fn send_test_notification_with_api_and_relay(
@@ -1290,12 +1442,13 @@ fn send_test_notification_with_api_and_relay(
     locale: &str,
     api_base: &str,
     relay: Option<&RelayConfig>,
+    device_name: Option<&str>,
 ) -> Result<(), String> {
     if channel.kind.trim() == "telegram_bot" {
-        let message = build_telegram_test_message(locale);
+        let message = build_telegram_test_message_with_device_name(locale, device_name);
         return deliver_telegram(channel, target_override, &message, api_base, relay);
     }
-    let message = build_test_message(locale);
+    let message = build_test_message_with_device_name(locale, device_name);
     deliver_message(channel, target_override, &message, api_base, relay)
 }
 
@@ -1516,6 +1669,7 @@ mod tests {
             summary_line: Some("共 2 行数据".to_owned()),
             schedule_human: None,
             locale: "zh-CN".to_owned(),
+            device_name: None,
         }
     }
 
@@ -1545,6 +1699,7 @@ mod tests {
             summary_line: Some("隔夜大盘概览".to_owned()),
             schedule_human: None,
             locale: "en".to_owned(),
+            device_name: None,
         }
     }
 
@@ -1561,6 +1716,7 @@ mod tests {
             summary_line: None,
             schedule_human: None,
             locale: "en".to_owned(),
+            device_name: None,
         }
     }
 
@@ -1621,6 +1777,7 @@ mod tests {
             summary_line: None,
             schedule_human: None,
             locale: "zh-CN".to_owned(),
+            device_name: None,
         };
 
         let embed = build_run_embed(&payload);
@@ -1666,6 +1823,7 @@ mod tests {
             summary_line: None,
             schedule_human: None,
             locale: "en".to_owned(),
+            device_name: None,
         };
         let embed = build_run_embed(&payload);
         assert_eq!(embed.description, "Overview — Markets closed higher.");
@@ -1712,6 +1870,7 @@ mod tests {
             summary_line: None,
             schedule_human: None,
             locale: "zh-CN".to_owned(),
+            device_name: None,
         };
         let summary = summarize_payload(&payload, "zh-CN");
         assert!(summary.contains("今日摘要"));
@@ -1753,6 +1912,7 @@ mod tests {
             summary_line: None,
             schedule_human: None,
             locale: "zh-CN".to_owned(),
+            device_name: None,
         };
         let message = build_run_message(&payload);
         let description = &message.embed.description;
@@ -2109,6 +2269,7 @@ mod tests {
             summary_line: None,
             schedule_human: None,
             locale: "en".to_owned(),
+            device_name: None,
         };
         deliver_notification_with_api(&channel, "@my_channel", &payload, server.url())
             .expect("telegram delivery succeeds");
@@ -2461,4 +2622,137 @@ mod tests {
         assert_eq!(request.url, "/api/webhooks/123/secret?thread_id=999");
         assert_eq!(request.header("x-cadence-relay-key"), None);
     }
+    #[test]
+    fn discord_run_embed_includes_device_name_in_footer() {
+        let mut zh = table_payload();
+        zh.device_name = Some("  Home Mac mini  ".to_owned());
+        assert_eq!(
+            build_run_embed(&zh).footer,
+            "Cadence · Home Mac mini · 打开应用查看完整内容"
+        );
+
+        let mut en = zh.clone();
+        en.locale = "en".to_owned();
+        assert_eq!(
+            build_run_embed(&en).footer,
+            "Cadence · Home Mac mini · Open Cadence for full details"
+        );
+
+        // A scheduled trigger already shows the schedule in the trigger field,
+        // so the footer keeps only the device name.
+        let mut scheduled = zh.clone();
+        scheduled.schedule_human = Some("每天 上午 09:00".to_owned());
+        assert_eq!(
+            build_run_embed(&scheduled).footer,
+            "Cadence · Home Mac mini · 打开应用查看完整内容"
+        );
+
+        // Manual / webhook triggers show the planned schedule in the footer.
+        let mut manual = report_payload();
+        manual.device_name = Some("Office MacBook".to_owned());
+        manual.schedule_human = Some("Daily at 09:00".to_owned());
+        assert_eq!(
+            build_run_embed(&manual).footer,
+            "Cadence · Office MacBook · Daily at 09:00 · Open Cadence for full details"
+        );
+
+        // A blank device name leaves the existing footer untouched.
+        let mut blank = table_payload();
+        blank.device_name = Some("   ".to_owned());
+        assert_eq!(
+            build_run_embed(&blank).footer,
+            "Cadence · 打开应用查看完整内容"
+        );
+    }
+
+    #[test]
+    fn telegram_run_card_appends_escaped_device_name_and_stays_bounded() {
+        let (_, expected_time) = fixed_timestamp();
+        let mut payload = report_payload();
+        payload.device_name = Some("Office <Mac> & Book".to_owned());
+        let message = build_telegram_run_message(&payload);
+        assert!(message.html.contains(&format!(
+            "<i>{expected_time} · Manual · 1m 5s · Office &lt;Mac&gt; &amp; Book</i>"
+        )));
+        assert!(!message.html.contains("Office <Mac>"));
+        assert!(message.html.chars().count() <= CARD_MAX_CHARS);
+
+        let mut no_device_name = report_payload();
+        no_device_name.device_name = Some("  ".to_owned());
+        let plain = build_telegram_run_message(&no_device_name);
+        assert!(plain.html.contains(&format!(
+            "<i>{expected_time} · Manual · 1m 5s</i>"
+        )));
+
+        let mut long = payload.clone();
+        long.result_payload = Some("长".repeat(5_000));
+        long.summary_line = None;
+        long.result_type = Some("markdown".to_owned());
+        long.device_name = Some("环".repeat(64));
+        let bounded = build_telegram_run_message(&long);
+        assert!(bounded.html.chars().count() <= CARD_MAX_CHARS);
+        assert!(bounded.html.contains(&"环".repeat(64)));
+    }
+
+    #[test]
+    fn test_notifications_include_device_name_on_both_providers() {
+        let plain = build_test_message("zh-CN");
+        assert_eq!(plain.embed.footer, "Cadence");
+        assert_eq!(plain.embed.fields.len(), 1);
+
+        let discord = build_test_message_with_device_name("zh-CN", Some("  Home <Mac>  "));
+        assert_eq!(discord.embed.footer, "Cadence · Home <Mac>");
+        assert_eq!(discord.embed.fields.len(), 2);
+        assert_eq!(discord.embed.fields[1].name, "设备");
+        assert_eq!(discord.embed.fields[1].value, "Home <Mac>");
+        assert!(discord.embed.fields[1].inline);
+
+        let english = build_test_message_with_device_name("en", Some("Home <Mac>"));
+        assert_eq!(english.embed.footer, "Cadence · Home <Mac>");
+        assert_eq!(english.embed.fields[1].name, "Device");
+
+        let telegram_plain = build_telegram_test_message("zh-CN");
+        assert!(telegram_plain.html.ends_with("<i>触发: 测试</i>"));
+        let telegram = build_telegram_test_message_with_device_name("zh-CN", Some(" Home <Mac> & Co "));
+        assert!(telegram
+            .html
+            .ends_with("<i>触发: 测试 · Home &lt;Mac&gt; &amp; Co</i>"));
+        assert!(!telegram.html.contains("Home <Mac>"));
+        let telegram_en = build_telegram_test_message_with_device_name("en", Some("Home Mac"));
+        assert!(telegram_en.html.ends_with("<i>Trigger: Test · Home Mac</i>"));
+    }
+
+    #[test]
+    fn test_notification_delivery_passes_device_name_to_providers() {
+        let discord_server = MockServer::start(vec![(200, "{}".to_owned())]);
+        let discord = bot_channel("bot-secret", "555");
+        send_test_notification_with_api_and_device_name(
+            &discord,
+            "",
+            "en",
+            &format!("{}/api/v10", discord_server.url()),
+            Some("Office MacBook"),
+        )
+        .expect("device-named discord test succeeds");
+        let body: Value = serde_json::from_str(&discord_server.next().body).unwrap();
+        let embed = &body["embeds"][0];
+        assert_eq!(embed["footer"]["text"], "Cadence · Office MacBook");
+        assert_eq!(embed["fields"][1]["name"], "Device");
+        assert_eq!(embed["fields"][1]["value"], "Office MacBook");
+
+        let telegram_server = MockServer::start(vec![(200, json!({"ok": true}).to_string())]);
+        let telegram = telegram_channel("123:ABC", "@my_channel", "");
+        send_test_notification_with_api_and_device_name(
+            &telegram,
+            "",
+            "en",
+            telegram_server.url(),
+            Some("Office & Co"),
+        )
+        .expect("device-named telegram test succeeds");
+        let body: Value = serde_json::from_str(&telegram_server.next().body).unwrap();
+        let text = body["text"].as_str().unwrap();
+        assert!(text.ends_with("<i>Trigger: Test · Office &amp; Co</i>"));
+    }
+
 }

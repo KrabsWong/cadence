@@ -309,6 +309,7 @@ pub mod setting_key {
     pub const INSTALL_UPDATES_ON_QUIT: &str = "install_updates_on_quit";
     pub const NOTIFICATION_RELAY_URL: &str = "notification_relay_url";
     pub const NOTIFICATION_RELAY_KEY: &str = "notification_relay_key";
+    pub const DEVICE_NAME: &str = "device_name";
 }
 
 const SCHEMA: &str = r#"
@@ -414,6 +415,8 @@ pub struct Settings {
     pub notification_relay_url: String,
     /// Optional shared key sent to the notification relay.
     pub notification_relay_key: String,
+    /// Display name for this machine, included in notification cards.
+    pub device_name: String,
 }
 
 impl Default for Settings {
@@ -430,6 +433,7 @@ impl Default for Settings {
             install_updates_on_quit: true,
             notification_relay_url: String::new(),
             notification_relay_key: String::new(),
+            device_name: crate::env::default_device_name(),
         }
     }
 }
@@ -460,6 +464,8 @@ pub struct SettingsPatch {
     pub notification_relay_url: Option<String>,
     /// Optional shared key sent to the notification relay.
     pub notification_relay_key: Option<String>,
+    /// Display name for this machine, included in notification cards.
+    pub device_name: Option<String>,
 }
 
 /// A task, as the UI lists it.
@@ -782,6 +788,12 @@ impl Db {
         }
         if let Some(value) = &patch.notification_relay_key {
             write(setting_key::NOTIFICATION_RELAY_KEY, value.trim().to_owned())?;
+        }
+        if let Some(value) = &patch.device_name {
+            write(
+                setting_key::DEVICE_NAME,
+                crate::env::normalize_device_name(value),
+            )?;
         }
 
         self.get_settings()
@@ -1653,6 +1665,12 @@ fn apply_setting(settings: &mut Settings, key: &str, value: &str) {
         setting_key::NOTIFICATION_RELAY_KEY => {
             settings.notification_relay_key = value.trim().to_owned();
         }
+        setting_key::DEVICE_NAME => {
+            let normalized = crate::env::normalize_device_name(value);
+            if !normalized.is_empty() {
+                settings.device_name = normalized;
+            }
+        }
         _ => {}
     }
 }
@@ -2392,6 +2410,48 @@ mod tests {
         assert_eq!(
             db.get_settings().unwrap().notification_relay_url,
             "http://127.0.0.1:18080"
+        );
+    }
+
+    #[test]
+    fn device_name_defaults_updates_persists_and_clears_to_machine_name() {
+        let (_dir, db) = open_temp("settings-device-name");
+        let default_device_name = crate::env::default_device_name();
+        let defaults = db.get_settings().unwrap();
+        assert_eq!(defaults.device_name, default_device_name);
+
+        let patch = parse_settings_patch(
+            r#"{"deviceName":"  深圳\tMac  mini  "}"#,
+        )
+        .unwrap();
+        let updated = db.update_settings(&patch).unwrap();
+        assert_eq!(updated.device_name, "深圳 Mac mini");
+
+        let path = db.path().to_path_buf();
+        drop(db);
+        let reopened = Db::open(&path).unwrap();
+        assert_eq!(reopened.get_settings().unwrap().device_name, "深圳 Mac mini");
+
+        let cleared = parse_settings_patch(r#"{"deviceName":"   "}"#).unwrap();
+        let settings = reopened.update_settings(&cleared).unwrap();
+        assert_eq!(settings.device_name, default_device_name);
+        assert_eq!(reopened.get_settings().unwrap().device_name, default_device_name);
+    }
+
+    #[test]
+    fn device_name_is_normalized_and_truncated_when_saved() {
+        let (_dir, db) = open_temp("settings-device-name-long");
+        let long_name = format!("  {}  ", "机".repeat(100));
+        let patch = SettingsPatch {
+            device_name: Some(long_name),
+            ..SettingsPatch::default()
+        };
+        let settings = db.update_settings(&patch).unwrap();
+        assert_eq!(settings.device_name.chars().count(), 64);
+        assert!(settings.device_name.chars().all(|ch| ch == '机'));
+        assert_eq!(
+            settings.device_name,
+            crate::env::normalize_device_name(&"机".repeat(100))
         );
     }
 

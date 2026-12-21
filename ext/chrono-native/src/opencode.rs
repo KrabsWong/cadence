@@ -2369,6 +2369,7 @@ impl ExecutionManager {
             summary_line: Some(summary_line),
             schedule_human,
             locale,
+            device_name: crate::device_name(),
         };
         let relay = crate::notification_relay();
         for (channel, target_override) in targets {
