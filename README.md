@@ -4,7 +4,7 @@
 
 Cadence is a compact, native macOS desktop app for scheduling recurring personal workflows using plain language. Powered by your local [OpenCode](https://opencode.ai) installation, it turns a single sentence into a reliable recurring routine and presents every run as a clean, readable table or report.
 
-<img width="400" alt="image" src="https://github.com/user-attachments/assets/713eb887-20ba-4fb3-a6a6-03082ff3a237" /><br />
+<img width="400" alt="image" src="https://github.com/user-attachments/assets/52a7db47-4dd3-47e7-980a-f7489052ea47" /><br />
 <img width="400" alt="image" src="https://github.com/user-attachments/assets/642696ef-2a59-43cf-9db3-e90d324806ea" /><br />
 <img width="400" alt="image" src="https://github.com/user-attachments/assets/3b765d75-7499-4931-946c-9ae9abafe4e1" />
 
