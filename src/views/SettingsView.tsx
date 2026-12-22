@@ -1529,17 +1529,17 @@ function Badge(props: { label: string; soft: string; text: string }) {
   return (
     <View
       style={{
-        paddingHorizontal: 8,
-        paddingVertical: 3,
-        borderRadius: 6,
+        paddingHorizontal: 6,
+        paddingVertical: 1,
+        borderRadius: 5,
         backgroundColor: props.soft,
       }}
     >
       <Text
         style={{
-          fontSize: typography.caption,
-          lineHeight: lineHeights.caption,
-          fontWeight: 500,
+          fontSize: 11,
+          lineHeight: 16,
+          fontWeight: 550,
           color: props.text,
         }}
       >
@@ -1746,7 +1746,7 @@ function notificationEmptyTextStyle() {
  *  icon actions beside the hint, and the single strong Delete on the right. */
 function notificationRowStyle() {
   return {
-    gap: 2,
+    gap: 10,
     paddingHorizontal: 14,
     paddingTop: 11,
     paddingBottom: 10,
@@ -1897,10 +1897,10 @@ function dangerHoverBackground(): string {
 
 function dangerActionStyle() {
   return {
-    height: 26,
-    paddingHorizontal: 9,
+    height: 22,
+    paddingHorizontal: 7,
     paddingVertical: 0,
-    borderRadius: radii.control,
+    borderRadius: 6,
     borderWidth: 0,
     backgroundColor: dangerBackground(),
     alignItems: "center" as const,
@@ -1911,8 +1911,8 @@ function dangerActionStyle() {
 
 function dangerActionTextStyle() {
   return {
-    fontSize: typography.caption,
-    lineHeight: lineHeights.caption,
+    fontSize: 11,
+    lineHeight: 14,
     fontWeight: 600,
     color: dangerTextColor(),
     numberOfLines: 1,
