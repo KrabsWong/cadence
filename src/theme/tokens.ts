@@ -49,6 +49,26 @@ export interface Palette {
   /** A warm amber tint for warnings and the preflight mark. */
   warnSoft: string;
   warnText: string;
+  /** A solid blue fill for a run currently in progress. */
+  runningBg: string;
+  /** Crisp white text on `runningBg`. */
+  runningText: string;
+  /** The solid vivid-purple fill for moments happening today. */
+  todayBg: string;
+  /** Crisp white text on `todayBg`. */
+  todayText: string;
+  /** A soft purple fill for a run finished one to three days ago. */
+  recentBg: string;
+  /** Purple text on `recentBg`. */
+  recentText: string;
+  /** A neutral gray fill for an older run or a routine still waiting. */
+  staleBg: string;
+  /** Muted gray text on `staleBg`. */
+  staleText: string;
+  /** A solid red-orange fill for a failed or interrupted run. */
+  errorBg: string;
+  /** Crisp white text on `errorBg`. */
+  errorText: string;
   /** The main action button. */
   primaryButton: string;
   primaryButtonText: string;
@@ -94,6 +114,16 @@ export const warmDark: Palette = {
   infoText: "#93B8F0",
   warnSoft: "#D9A55C24",
   warnText: "#E4B876",
+  runningBg: "#3B82F6",
+  runningText: "#FFFFFF",
+  todayBg: "#7C4DFF",
+  todayText: "#FFFFFF",
+  recentBg: "#7C4DFF33",
+  recentText: "#C4B5FD",
+  staleBg: "#FFFFFF14",
+  staleText: "#A1A1AA",
+  errorBg: "#DC5049",
+  errorText: "#FFFFFF",
   primaryButton: "#F3F4F6",
   primaryButtonText: "#141517",
   primaryButtonHover: "#FFFFFF",
@@ -132,6 +162,16 @@ export const warmLight: Palette = {
   infoText: "#3A64A3",
   warnSoft: "#BA802E1C",
   warnText: "#9A6620",
+  runningBg: "#2563EB",
+  runningText: "#FFFFFF",
+  todayBg: "#7C4DFF",
+  todayText: "#FFFFFF",
+  recentBg: "#7C4DFF1F",
+  recentText: "#5B3FE0",
+  staleBg: "#1C191712",
+  staleText: "#66605A",
+  errorBg: "#D94841",
+  errorText: "#FFFFFF",
   primaryButton: "#1C1917",
   primaryButtonText: "#FFFFFF",
   primaryButtonHover: "#312D2A",

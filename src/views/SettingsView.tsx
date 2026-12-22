@@ -430,8 +430,8 @@ export default function SettingsView() {
           >
             <Badge
               label={isInstalled() ? t("statusReady") : t("statusMissing")}
-              soft={isInstalled() ? palette().accentSoft : palette().warnSoft}
-              text={isInstalled() ? palette().accentText : palette().warnText}
+              soft={isInstalled() ? palette().accent : "#D97706"}
+              text="#FFFFFF"
             />
           </Row>
 
@@ -543,8 +543,8 @@ export default function SettingsView() {
                                   ? t("notificationKindTelegram")
                                   : t("notificationKindWebhook")
                             }
-                            soft={palette().infoSoft}
-                            text={palette().infoText}
+                            soft={palette().runningBg}
+                            text={palette().runningText}
                           />
                         </View>
                         <If when={!confirming()}>
@@ -1884,15 +1884,15 @@ function iconBusyStyle() {
 }
 
 function dangerTextColor(): string {
-  return resolvedScheme() === "light" ? "#B54646" : "#E58F8F";
+  return palette().errorText;
 }
 
 function dangerBackground(): string {
-  return resolvedScheme() === "light" ? "#D9777724" : "#D977772E";
+  return palette().errorBg;
 }
 
 function dangerHoverBackground(): string {
-  return resolvedScheme() === "light" ? "#D9777734" : "#D977773D";
+  return resolvedScheme() === "light" ? "#C53B35" : "#E05B54";
 }
 
 function dangerActionStyle() {

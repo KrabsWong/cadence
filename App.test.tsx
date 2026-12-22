@@ -244,6 +244,8 @@ function launch(
   options: {
     clock?: number;
     draft?: Record<string, unknown>;
+    /** The interface language the stored settings start in. */
+    locale?: "zh-CN" | "en";
     /** The appearance the stored settings start in. */
     theme?: "light" | "dark";
     /** The global quick-link switch the stored settings start in. */
@@ -275,6 +277,8 @@ function launch(
     onSettingsPatch?: (patch: Record<string, unknown>) => void;
     /** Keeps the plan job running until the test releases it. */
     holdIntent?: { running: () => boolean };
+    /** Tasks the background poll reports as currently running. */
+    runningTaskIds?: string[];
     /** Notification channels the store starts with. */
     channels?: Array<Record<string, unknown>>;
     /** Telegram chats the detection stand-in returns. */
@@ -285,7 +289,7 @@ function launch(
   applicationMenu = null;
 
   let stored: Record<string, unknown> = {
-    locale: "zh-CN",
+    locale: options.locale ?? "zh-CN",
     theme: options.theme ?? "dark",
     opencodeModel: "opencode-go/deepseek-v4.1-flash",
     browserBoostEnabled: true,
@@ -469,7 +473,10 @@ function launch(
           return JSON.stringify({ ok: true });
         },
         "ChronoCore.pollEvents": () =>
-          JSON.stringify({ changedTaskIds: [], runningTaskIds: [] }),
+          JSON.stringify({
+            changedTaskIds: [],
+            runningTaskIds: options.runningTaskIds ?? [],
+          }),
         "ChronoCore.parseIntent": (userInput: string, _locale: string) =>
           JSON.stringify({ ok: true, draft: planForDocument(userInput), errorMessage: null }),
         "ChronoCore.startParseIntent": (userInput: string, _locale: string) => {
@@ -783,19 +790,17 @@ test("renders the task board", async () => {
   expect(texts).toContain("已安排的任务");
   expect(texts).toContain("0 项");
   expect(texts).not.toContain("仅在应用打开时按时自动运行");
-  expect(texts).toContain("+ 新建任务");
+  expect(texts).not.toContain("+ 新建任务");
   expect(app.shows("id:task-empty-cta")).toBe(true);
-  // The way in lives in the header, never under the list.
-  expect(app.shows("id:task-quick-create")).toBe(true);
-  // The group title and the count sit on the button's own centre line.
+  // The redundant header button is gone; creation lives in the top-bar New tab
+  // and the empty-state CTA.
+  expect(app.shows("id:task-quick-create")).toBe(false);
+  expect(app.shows("id:task-list-header")).toBe(true);
   const count = app.layout("id:task-count");
-  const create = app.layout("id:task-quick-create");
-  if (count === null || create === null) {
+  if (count === null) {
     throw new Error("the board header did not lay out");
   }
-  expect(
-    Math.abs(count.y + count.height / 2 - (create.y + create.height / 2)),
-  ).toBeLessThanOrEqual(2);
+  expect(count.width).toBeGreaterThan(0);
   // Settings lives behind the title bar's gear, not among the tabs.
   expect(app.shows("id:nav-settings-btn")).toBe(true);
 });
@@ -816,11 +821,11 @@ test("shows the app icon to the left of the header title", async () => {
   expect(icon.x + icon.width).toBeLessThanOrEqual(title.x);
 });
 
-test("the header button opens the composer", async () => {
+test("the top-bar New tab opens the composer", async () => {
   const app = await launch();
   await app.wait(100);
 
-  await app.press("id:task-quick-create");
+  await app.press("新建");
   await app.wait(20);
 
   expect(app.shows("id:create-view")).toBe(true);
@@ -849,53 +854,168 @@ test("shows each routine with the schedule in words", async () => {
   const texts = app.texts();
   expect(texts).toContain("深圳与杭州每日油价查询");
   expect(texts).toContain("每天 上午 10:00");
-  expect(texts).toContain("已完成");
   expect(texts).toContain("1 项");
   expect(texts).toContain("下次执行");
-  expect(texts).toContain("最近一次");
   expect(texts).toContain("暂无计划");
+  expect(texts).not.toContain("最近一次");
+  expect(texts).not.toContain("已完成");
+  expect(texts).toContain("✓");
+  expect(app.shows("id:task-latest-done-icon-task-oil")).toBe(true);
   expect(app.shows("id:task-empty")).toBe(false);
   expect(app.shows("id:task-card-task-oil")).toBe(true);
-  expect(app.shows("id:task-run-task-oil")).toBe(true);
+  expect(app.shows("id:task-more-task-oil")).toBe(true);
+  // The overflow menu keeps its actions tucked away until it opens.
+  expect(app.shows("id:task-run-task-oil")).toBe(false);
+  expect(app.shows("id:task-switch-task-oil")).toBe(false);
+  expect(app.shows("id:task-notify-task-oil")).toBe(false);
 
-  // A live routine's manual run is a plain transparent control at full
-  // strength, its glyph in the secondary tone.
-  expect(app.viewStyle("id:task-run-task-oil")?.opacity).toBe(1);
-  expect(app.spanStyle("id:task-run-task-oil >> text:▷").color).toBe("#a1a1aaff");
-
-  // Both stats are one inline row: a muted label and its value on the same
-  // line, the two rows sharing the card's single bottom band.
+  // The bottom band is one inline row: the schedule, its '/' separator, next
+  // run on the left, then the latest-run pill apart on the right.
+  const schedule = app.layout("id:task-schedule-task-oil");
+  const separator = app.layout("id:task-schedule-separator-task-oil");
   const nextStat = app.layout("id:task-next-run-task-oil");
   const latestStat = app.layout("id:task-latest-run-task-oil");
   const nextLabel = app.layout("id:task-next-run-task-oil >> text:下次执行");
   const nextValue = app.layout("id:task-next-run-task-oil >> text:暂无计划");
-  const latestLabel = app.layout("id:task-latest-run-task-oil >> text:最近一次");
-  const latestValue = app.layout("id:task-latest-run-task-oil >> text:已完成");
+  const latestPill = app.layout("id:task-latest-run-pill-task-oil");
   if (
+    schedule === null ||
+    separator === null ||
     nextStat === null ||
     latestStat === null ||
     nextLabel === null ||
     nextValue === null ||
-    latestLabel === null ||
-    latestValue === null
+    latestPill === null
   ) {
     throw new Error("the card metadata did not lay out");
   }
 
-  // Each row is a single 18-point caption line, never a stacked column.
+  // Each row is one caption line, never a stacked column; the latest-run
+  // pill adds its one-point vertical padding around the 18-point line.
   expect(nextStat.height).toBeLessThanOrEqual(18);
-  expect(latestStat.height).toBeLessThanOrEqual(18);
+  expect(latestStat.height).toBeLessThanOrEqual(20);
   // The label leads its value on the same baseline.
   expect(nextLabel.x).toBeLessThan(nextValue.x);
   expect(Math.abs(nextLabel.y - nextValue.y)).toBeLessThanOrEqual(1);
-  expect(Math.abs(latestLabel.y - latestValue.y)).toBeLessThanOrEqual(1);
-  // The two stats share one line, left and right.
+  // Schedule, '/', next run and the latest pill share one line, in order.
+  const scheduleCenter = schedule.y + schedule.height / 2;
+  const separatorCenter = separator.y + separator.height / 2;
+  const nextCenter = nextStat.y + nextStat.height / 2;
+  expect(Math.abs(scheduleCenter - nextCenter)).toBeLessThanOrEqual(1);
+  expect(Math.abs(separatorCenter - nextCenter)).toBeLessThanOrEqual(1);
   expect(Math.abs(nextStat.y - latestStat.y)).toBeLessThanOrEqual(1);
-  expect(latestStat.x).toBeGreaterThan(nextStat.x + nextStat.width - 1);
+  expect(schedule.x + schedule.width).toBeLessThanOrEqual(separator.x);
+  expect(separator.x + separator.width).toBeLessThanOrEqual(nextStat.x);
+  expect(nextStat.x + nextStat.width).toBeLessThanOrEqual(latestStat.x);
+  expect(app.shows("id:task-stat-separator-task-oil")).toBe(false);
+  expect(latestPill.width).toBeGreaterThan(0);
+
+  // Opening the single overflow menu reveals the manual run, the enable
+  // switch and the inline notification channels together.
+  await app.press("id:task-more-task-oil");
+  await app.waitFor("id:task-more-menu-task-oil");
+  await app.waitFor("id:task-notification-popover-task-oil");
+  await app.waitFor("id:task-notification-empty-task-oil");
+  expect(app.shows("id:task-run-task-oil")).toBe(true);
+  expect(app.shows("id:task-switch-task-oil")).toBe(true);
+  expect(texts).toContain("下次执行");
+  expect(app.texts()).toContain("▷");
+  expect(app.texts()).toContain("立即运行");
+  expect(app.texts()).toContain("自动执行");
+  expect(app.texts()).toContain("完成后通知");
+
+  // A live routine's manual run is a compact primary button at full
+  // strength, its glyph using the primary button text tone.
+  expect(app.viewStyle("id:task-run-task-oil")?.opacity).toBe(1);
+  expect(app.spanStyle("id:task-run-task-oil >> text:▷").color).toBe("#141517ff");
 
   // The internal rule is never shown, only the human sentence.
   expect(texts).not.toContain("0 10 * * *");
   expect(texts.join(" ")).not.toContain("* *");
+});
+
+test("keeps identity and more on top, with next run and latest pill symmetric below", async () => {
+  const now = new Date(2026, 0, 5, 10, 0, 0).getTime();
+  const task = sampleTask({
+    nextRuns: [new Date(2026, 0, 5, 11, 0, 0).getTime()],
+    lastRunAt: new Date(2026, 0, 5, 9, 30, 0).getTime(),
+  });
+  const app = await launch(true, [task], [], {
+    clock: now,
+    channels: [sampleWebhookChannel(), sampleBotChannel()],
+  });
+  await app.wait(100);
+
+  const identity = app.layout("id:task-card-task-oil");
+  const more = app.layout("id:task-more-task-oil");
+  const title = app.layout("text:深圳与杭州每日油价查询");
+  const schedule = app.layout("id:task-schedule-task-oil");
+  const separator = app.layout("id:task-schedule-separator-task-oil");
+  const nextStat = app.layout("id:task-next-run-task-oil");
+  const latestStat = app.layout("id:task-latest-run-task-oil");
+  const latestPill = app.layout("id:task-latest-run-pill-task-oil");
+  if (
+    identity === null ||
+    more === null ||
+    title === null ||
+    schedule === null ||
+    separator === null ||
+    nextStat === null ||
+    latestStat === null ||
+    latestPill === null
+  ) {
+    throw new Error("the card bands did not lay out");
+  }
+
+  // The title alone owns the left of the top band; the only control on its
+  // right is the quiet 28-point overflow button, on the same single line.
+  expect(identity.x + identity.width).toBeLessThanOrEqual(more.x);
+  expect(
+    Math.abs(title.y + title.height / 2 - (more.y + more.height / 2)),
+  ).toBeLessThanOrEqual(1);
+  expect(more.width).toBe(28);
+  expect(more.height).toBe(28);
+  expect(more.y + more.height).toBeLessThanOrEqual(nextStat.y);
+  expect(app.shows("id:task-run-task-oil")).toBe(false);
+  expect(app.shows("id:task-switch-task-oil")).toBe(false);
+  expect(app.shows("id:task-notify-task-oil")).toBe(false);
+
+  // The bottom band is one crisp row: schedule, '/', next run on the left,
+  // then the latest pill on the right, all vertically centred on one line.
+  const nextCenter = nextStat.y + nextStat.height / 2;
+  expect(Math.abs(schedule.y + schedule.height / 2 - nextCenter)).toBeLessThanOrEqual(1);
+  expect(Math.abs(separator.y + separator.height / 2 - nextCenter)).toBeLessThanOrEqual(1);
+  expect(Math.abs(latestStat.y + latestStat.height / 2 - nextCenter)).toBeLessThanOrEqual(1);
+  expect(schedule.x + schedule.width).toBeLessThanOrEqual(separator.x);
+  expect(separator.x + separator.width).toBeLessThanOrEqual(nextStat.x);
+  expect(nextStat.x).toBeLessThan(latestStat.x);
+  expect(nextStat.x + nextStat.width).toBeLessThanOrEqual(latestStat.x);
+  expect(app.shows("id:task-stat-separator-task-oil")).toBe(false);
+  // Left/right inset symmetry: the schedule starts under the title block and
+  // the latest-run row ends under the overflow button's right edge.
+  expect(Math.abs(schedule.x - identity.x)).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(latestStat.x + latestStat.width - (more.x + more.width)),
+  ).toBeLessThanOrEqual(1);
+  expect(nextStat.x).toBeLessThanOrEqual(latestPill.x);
+  expect(latestPill.x + latestPill.width).toBeLessThanOrEqual(
+    latestStat.x + latestStat.width + 1,
+  );
+
+  // One popover gathers Run now, the enable/pause switch and the inline
+  // notification channels together, with no nested popover.
+  await app.press("id:task-more-task-oil");
+  await app.waitFor("id:task-more-menu-task-oil");
+  await app.waitFor("id:task-notification-popover-task-oil");
+  expect(app.shows("id:task-run-task-oil")).toBe(true);
+  expect(app.shows("id:task-switch-task-oil")).toBe(true);
+  expect(app.shows("id:task-notification-row-task-oil-channel-webhook")).toBe(true);
+  expect(app.shows("id:task-notification-row-task-oil-channel-bot")).toBe(true);
+  expect(app.texts()).toContain("立即运行");
+  expect(app.texts()).toContain("自动执行");
+  expect(app.texts()).toContain("完成后通知");
+  expect(app.texts()).not.toContain("选择要接收结果的渠道");
+  expect(app.shows("id:task-notify-task-oil")).toBe(false);
 });
 
 test("a very long title keeps every card the same height", async () => {
@@ -920,12 +1040,600 @@ test("a very long title keeps every card the same height", async () => {
 });
 
 test("names the next run as a plain date", async () => {
+  const now = new Date(2025, 11, 31, 20, 0).getTime();
   const next = new Date(2026, 0, 5, 9, 30).getTime();
-  const app = await launch(true, [sampleTask({ nextRuns: [next] })]);
+  const app = await launch(true, [sampleTask({ nextRuns: [next] })], [], { clock: now });
   await app.wait(100);
 
   expect(app.texts()).toContain("2026-01-05 09:30");
   expect(app.texts()).not.toContain("暂无计划");
+});
+
+test("shows daily runs on their calendar day with color-coded pills and no labels", async () => {
+  const now = new Date(2026, 0, 5, 10, 0, 0).getTime();
+  const todayTask = sampleTask({
+    id: "task-today",
+    title: "今天已运行",
+    lastStatus: "success",
+    lastRunAt: new Date(2026, 0, 5, 9, 30, 0).getTime(),
+    nextRuns: [new Date(2026, 0, 5, 11, 0, 0).getTime()],
+  });
+  const yesterdayTask = sampleTask({
+    id: "task-yesterday",
+    title: "昨天已运行",
+    lastStatus: "success",
+    lastRunAt: new Date(2026, 0, 4, 9, 30, 0).getTime(),
+    nextRuns: [new Date(2026, 0, 6, 9, 30, 0).getTime()],
+  });
+  const app = await launch(true, [todayTask, yesterdayTask], [], { clock: now });
+  await app.wait(100);
+
+  const texts = app.texts();
+  expect(texts).toContain("今天 11:00");
+  expect(texts).toContain("今天 09:30");
+  expect(texts).not.toContain("11:00");
+  expect(texts).toContain("昨天 09:30");
+  expect(texts).toContain("明天 09:30");
+  expect(texts).not.toContain("最近一次");
+  expect(texts).not.toContain("已完成");
+  expect(texts).toContain("✓");
+
+  // Today's next moment keeps its solid vivid-purple pill.
+  expect(
+    app.viewStyle("id:task-next-run-task-today-today-pill")?.backgroundColor,
+  ).toBe("#7c4dffff");
+  expect(
+    app.viewStyle("id:task-next-run-task-today-today-pill")?.cornerRadii,
+  ).toEqual([999, 999, 999, 999]);
+  expect(
+    app.spanStyle("id:task-next-run-task-today-today-pill >> text:今天 11:00")
+      ?.color,
+  ).toBe("#ffffffff");
+  expect(
+    app.spanStyle("id:task-next-run-task-today-today-pill >> text:今天 11:00")
+      ?.fontWeight,
+  ).toBe(550);
+  expect(app.shows("id:task-next-run-task-today-value")).toBe(false);
+
+  // Today's completed run is one solid vivid-purple pill, with no label or check.
+  expect(
+    app.viewStyle("id:task-latest-run-pill-task-today")?.backgroundColor,
+  ).toBe("#7c4dffff");
+  expect(
+    app.viewStyle("id:task-latest-run-pill-task-today")?.cornerRadii,
+  ).toEqual([999, 999, 999, 999]);
+  expect(
+    app.spanStyle("id:task-latest-run-pill-task-today >> text:今天 09:30")
+      ?.color,
+  ).toBe("#ffffffff");
+  expect(
+    app.spanStyle("id:task-latest-run-pill-task-today >> text:今天 09:30")
+      ?.fontSize,
+  ).toBe(12);
+  expect(
+    app.spanStyle("id:task-latest-run-pill-task-today >> text:今天 09:30")
+      ?.fontWeight,
+  ).toBe(550);
+  expect(app.accessibility("id:task-latest-run-pill-task-today")?.label).toBe(
+    "已完成",
+  );
+  expect(app.shows("id:task-latest-run-task-today-today-pill")).toBe(false);
+  expect(app.shows("id:task-latest-done-icon-task-today")).toBe(true);
+  expect(
+    app.spanStyle("id:task-latest-run-pill-task-today >> text:✓")?.color,
+  ).toBe("#ffffffff");
+  expect(app.shows("id:task-latest-loading-task-today")).toBe(false);
+
+  // Yesterday wears the soft-purple recent pill.
+  expect(
+    app.viewStyle("id:task-latest-run-pill-task-yesterday")?.backgroundColor,
+  ).toBe("#7c4dff33");
+  expect(
+    app.spanStyle("id:task-latest-run-pill-task-yesterday >> text:昨天 09:30")
+      ?.color,
+  ).toBe("#c4b5fdff");
+  expect(app.accessibility("id:task-latest-run-pill-task-yesterday")?.label).toBe(
+    "已完成",
+  );
+  expect(app.shows("id:task-latest-done-icon-task-yesterday")).toBe(true);
+  expect(
+    app.spanStyle("id:task-latest-run-pill-task-yesterday >> text:✓")?.color,
+  ).toBe("#c4b5fdff");
+});
+
+test("formats sub-daily runs relatively within a day and refreshes live", async () => {
+  const now = new Date(2026, 0, 5, 10, 0, 0).getTime();
+  const minuteTask = sampleTask({
+    id: "task-minute",
+    title: "每十五分钟",
+    cronExpr: "*/15 * * * *",
+    lastStatus: "success",
+    lastRunAt: now - 15 * 60_000,
+    nextRuns: [now + 45 * 60_000],
+  });
+  const hourlyTask = sampleTask({
+    id: "task-hourly",
+    title: "每小时半点",
+    cronExpr: "30 * * * *",
+    lastStatus: "success",
+    lastRunAt: now - 2 * 3_600_000,
+    nextRuns: [now + 90 * 60_000],
+  });
+  const soonTask = sampleTask({
+    id: "task-soon",
+    title: "马上运行",
+    cronExpr: "0 * * * *",
+    lastStatus: "success",
+    lastRunAt: now - 30_000,
+    nextRuns: [now + 30_000],
+  });
+  // 18h from 10:00 lands at 04:00 tomorrow: still relative, but not today.
+  const tomorrowTask = sampleTask({
+    id: "task-tomorrow",
+    title: "明天才跑",
+    cronExpr: "0 */12 * * *",
+    lastStatus: "success",
+    lastRunAt: new Date(2025, 11, 31, 9, 30).getTime(),
+    nextRuns: [now + 18 * 3_600_000],
+  });
+  const app = await launch(
+    true,
+    [minuteTask, hourlyTask, soonTask, tomorrowTask],
+    [],
+    { clock: now },
+  );
+  await app.wait(100);
+
+  const texts = app.texts();
+  expect(texts).toContain("15 分钟前");
+  expect(texts).toContain("45 分钟后");
+  expect(texts).toContain("2 小时前");
+  expect(texts).toContain("1 小时 30 分钟后");
+  expect(texts).toContain("刚刚");
+  expect(texts).toContain("即将执行");
+  expect(texts).toContain("18 小时后");
+
+  // Relative latest-run labels that stay inside today sit whole inside the
+  // single solid purple pill.
+  for (const [taskId, label] of [
+    ["task-minute", "15 分钟前"],
+    ["task-hourly", "2 小时前"],
+    ["task-soon", "刚刚"],
+  ] as const) {
+    const pillId = `task-latest-run-pill-${taskId}`;
+    expect(app.viewStyle(`id:${pillId}`)?.backgroundColor).toBe("#7c4dffff");
+    const pillLabel = app.spanStyle(`id:${pillId} >> text:${label}`);
+    expect(pillLabel?.color).toBe("#ffffffff");
+    expect(pillLabel?.fontSize).toBe(12);
+    expect(pillLabel?.fontWeight).toBe(550);
+  }
+
+  // Relative next-run labels that stay inside today keep the Today pill.
+  for (const [stat, label] of [
+    ["task-next-run-task-minute", "45 分钟后"],
+    ["task-next-run-task-hourly", "1 小时 30 分钟后"],
+    ["task-next-run-task-soon", "即将执行"],
+  ] as const) {
+    expect(app.viewStyle(`id:${stat}-today-pill`)?.backgroundColor).toBe("#7c4dffff");
+    const pillLabel = app.spanStyle(`id:${stat}-today-pill >> text:${label}`);
+    expect(pillLabel?.color).toBe("#ffffffff");
+    expect(pillLabel?.fontSize).toBe(12);
+    expect(pillLabel?.fontWeight).toBe(550);
+    expect(app.shows(`id:${stat}-value`)).toBe(false);
+  }
+  // A sub-daily run that crosses midnight is plain text, not a Today pill.
+  expect(app.shows("id:task-next-run-task-tomorrow-today-pill")).toBe(false);
+  expect(app.viewStyle("id:task-next-run-task-tomorrow-today-pill")).toBeNull();
+  expect(
+    app.spanStyle("id:task-next-run-task-tomorrow >> text:18 小时后")?.color,
+  ).toBe("#f3f4f6ff");
+  expect(
+    app.spanStyle("id:task-next-run-task-tomorrow >> text:18 小时后")
+      ?.backgroundColor ?? null,
+  ).toBeNull();
+
+  // The minute tick keeps relative labels current.
+  await app.clock?.runFor(60_000);
+  await app.waitUntil(() => app.texts().includes("16 分钟前"));
+  expect(app.texts()).toContain("44 分钟后");
+});
+
+test("only same-day moments wear the Today pill, in both light and dark", async () => {
+  const now = new Date(2026, 0, 5, 10, 0, 0).getTime();
+  const todayTask = sampleTask({
+    id: "task-today",
+    title: "今天",
+    lastStatus: "success",
+    lastRunAt: new Date(2026, 0, 5, 9, 30, 0).getTime(),
+    nextRuns: [new Date(2026, 0, 5, 11, 0, 0).getTime()],
+  });
+  const otherTask = sampleTask({
+    id: "task-other",
+    title: "别的日子",
+    lastStatus: "success",
+    lastRunAt: new Date(2026, 0, 4, 9, 30, 0).getTime(),
+    nextRuns: [new Date(2026, 0, 6, 9, 30, 0).getTime()],
+  });
+  const olderTask = sampleTask({
+    id: "task-older",
+    title: "更早和更晚",
+    lastStatus: "success",
+    lastRunAt: new Date(2025, 11, 20, 9, 30, 0).getTime(),
+    nextRuns: [new Date(2027, 0, 5, 9, 30, 0).getTime()],
+  });
+
+  const dark = await launch(true, [todayTask, otherTask, olderTask], [], {
+    clock: now,
+  });
+  await dark.wait(100);
+
+  // Today's next run keeps the solid pill; today's latest run is one solid pill.
+  const nextTodayPill = dark.viewStyle("id:task-next-run-task-today-today-pill");
+  expect(nextTodayPill?.backgroundColor).toBe("#7c4dffff");
+  expect(nextTodayPill?.cornerRadii).toEqual([999, 999, 999, 999]);
+  const nextTodayLabel = dark.spanStyle(
+    "id:task-next-run-task-today-today-pill >> text:今天 11:00",
+  );
+  expect(nextTodayLabel?.color).toBe("#ffffffff");
+  expect(nextTodayLabel?.fontSize).toBe(12);
+  expect(nextTodayLabel?.fontWeight).toBe(550);
+  expect(dark.shows("id:task-next-run-task-today-value")).toBe(false);
+
+  const latestTodayPill = dark.viewStyle("id:task-latest-run-pill-task-today");
+  expect(latestTodayPill?.backgroundColor).toBe("#7c4dffff");
+  expect(latestTodayPill?.cornerRadii).toEqual([999, 999, 999, 999]);
+  const latestTodayLabel = dark.spanStyle(
+    "id:task-latest-run-pill-task-today >> text:今天 09:30",
+  );
+  expect(latestTodayLabel?.color).toBe("#ffffffff");
+  expect(latestTodayLabel?.fontSize).toBe(12);
+  expect(latestTodayLabel?.fontWeight).toBe(550);
+  expect(dark.accessibility("id:task-latest-run-pill-task-today")?.label).toBe(
+    "已完成",
+  );
+  expect(dark.texts()).toContain("今天 11:00");
+  expect(dark.texts()).toContain("今天 09:30");
+
+  // Yesterday's done run is the soft-purple recent pill; >3 days is gray.
+  expect(
+    dark.viewStyle("id:task-latest-run-pill-task-other")?.backgroundColor,
+  ).toBe("#7c4dff33");
+  expect(
+    dark.spanStyle("id:task-latest-run-pill-task-other >> text:昨天 09:30")
+      ?.color,
+  ).toBe("#c4b5fdff");
+  expect(
+    dark.viewStyle("id:task-latest-run-pill-task-older")?.backgroundColor,
+  ).toBe("#ffffff14");
+  expect(
+    dark.spanStyle("id:task-latest-run-pill-task-older >> text:2025-12-20 09:30")
+      ?.color,
+  ).toBe("#a1a1aaff");
+  expect(dark.shows("id:task-latest-done-icon-task-other")).toBe(true);
+  expect(dark.shows("id:task-latest-done-icon-task-older")).toBe(true);
+  expect(dark.texts()).not.toContain("最近一次");
+  expect(dark.texts()).not.toContain("已完成");
+
+  // Tomorrow and a later year stay plain text on the next-run side.
+  for (const stat of ["task-next-run-task-other", "task-next-run-task-older"]) {
+    expect(dark.shows(`id:${stat}-today-pill`)).toBe(false);
+    expect(dark.viewStyle(`id:${stat}-today-pill`)).toBeNull();
+  }
+  expect(dark.texts()).toContain("昨天 09:30");
+  expect(dark.texts()).toContain("明天 09:30");
+  expect(dark.texts()).toContain("2027-01-05 09:30");
+  expect(
+    dark.spanStyle("id:task-next-run-task-other >> text:明天 09:30")
+      ?.backgroundColor ?? null,
+  ).toBeNull();
+
+  const light = await launch(true, [todayTask], [], { clock: now, theme: "light" });
+  await light.wait(100);
+  expect(light.viewStyle("id:task-next-run-task-today-today-pill")?.backgroundColor).toBe(
+    "#7c4dffff",
+  );
+  expect(
+    light.spanStyle("id:task-next-run-task-today-today-pill >> text:今天 11:00")?.color,
+  ).toBe("#ffffffff");
+  expect(light.viewStyle("id:task-latest-run-pill-task-today")?.backgroundColor).toBe(
+    "#7c4dffff",
+  );
+  expect(
+    light.spanStyle("id:task-latest-run-pill-task-today >> text:今天 09:30")?.color,
+  ).toBe("#ffffffff");
+});
+
+test("a running routine wears a neutral gray pill with a loading icon", async () => {
+  const now = new Date(2026, 0, 5, 10, 0, 0).getTime();
+  const runningTask = sampleTask({
+    id: "task-running",
+    title: "正在运行",
+    lastStatus: "running",
+    lastRunAt: new Date(2026, 0, 5, 9, 45, 0).getTime(),
+  });
+  const freshTask = sampleTask({
+    id: "task-running-fresh",
+    title: "刚启动",
+    lastStatus: null,
+    lastRunAt: null,
+  });
+  const app = await launch(true, [runningTask, freshTask], [], {
+    clock: now,
+    runningTaskIds: ["task-running", "task-running-fresh"],
+  });
+  await app.wait(100);
+
+  for (const taskId of ["task-running", "task-running-fresh"]) {
+    const pillId = `task-latest-run-pill-${taskId}`;
+    expect(app.viewStyle(`id:${pillId}`)?.backgroundColor).toBe("#ffffff14");
+    expect(app.viewStyle(`id:${pillId}`)?.cornerRadii).toEqual([999, 999, 999, 999]);
+    const pillLabel = app.spanStyle(`id:${pillId} >> text:进行中`);
+    expect(pillLabel?.color).toBe("#a1a1aaff");
+    expect(pillLabel?.fontSize).toBe(12);
+    expect(pillLabel?.fontWeight).toBe(550);
+    expect(app.shows(`id:task-latest-loading-${taskId}`)).toBe(true);
+    expect(app.accessibility(`id:${pillId}`)?.label).toBe("进行中");
+  }
+  expect(app.texts()).not.toContain("今天 09:45");
+
+  // The loading icon sits before the text inside the pill.
+  const icon = app.layout("id:task-latest-loading-task-running");
+  const label = app.layout("id:task-latest-run-pill-task-running >> text:进行中");
+  if (icon === null || label === null) {
+    throw new Error("the running pill did not lay out its loading icon");
+  }
+  expect(icon.x).toBeLessThan(label.x);
+  expect(Math.abs(icon.y - label.y)).toBeLessThanOrEqual(4);
+  expect(app.texts()).not.toContain("最近一次");
+  expect(app.texts()).not.toContain("✓");
+
+  const light = await launch(true, [runningTask], [], {
+    clock: now,
+    theme: "light",
+    runningTaskIds: ["task-running"],
+  });
+  await light.wait(100);
+  expect(
+    light.viewStyle("id:task-latest-run-pill-task-running")?.backgroundColor,
+  ).toBe("#1c191712");
+  expect(
+    light.spanStyle("id:task-latest-run-pill-task-running >> text:进行中")?.color,
+  ).toBe("#66605aff");
+});
+
+test("a running routine disables the manual run inside its overflow menu", async () => {
+  const app = await launch(
+    true,
+    [sampleTask({ id: "task-running", title: "正在运行", lastStatus: "running" })],
+    [],
+    { runningTaskIds: ["task-running"] },
+  );
+  await app.wait(100);
+
+  await app.press("id:task-more-task-running");
+  await app.waitFor("id:task-more-menu-task-running");
+  await app.waitFor("id:task-notification-popover-task-running");
+
+  // The manual run cannot fire again while the routine is already going:
+  // it reads as disabled, shows the spinner and running word, and stays dim.
+  const run = app.accessibility("id:task-run-task-running");
+  expect(run?.disabled).toBe(true);
+  expect(run?.label).toBe("进行中");
+  expect(app.shows("id:task-run-loading-task-running")).toBe(true);
+  expect(app.texts()).toContain("正在执行…");
+  expect(app.viewStyle("id:task-run-task-running")?.opacity).toBeLessThan(1);
+
+  // Pressing it is refused and never opens the run confirmation dialog.
+  await expect(app.press("id:task-run-task-running")).rejects.toMatchObject({
+    code: "ERR_NSH_TEST_DISABLED",
+  });
+  await app.wait(20);
+  expect(app.shows("id:run-confirm")).toBe(false);
+});
+
+test("a failed routine wears the solid red-orange error pill", async () => {
+  const now = new Date(2026, 0, 5, 10, 0, 0).getTime();
+  const failedTask = sampleTask({
+    id: "task-failed",
+    title: "失败的运行",
+    lastStatus: "failed",
+    lastRunAt: new Date(2026, 0, 5, 9, 30, 0).getTime(),
+  });
+  const interruptedTask = sampleTask({
+    id: "task-interrupted",
+    title: "中断的运行",
+    lastStatus: "interrupted",
+    lastRunAt: new Date(2026, 0, 4, 9, 30, 0).getTime(),
+  });
+
+  const dark = await launch(true, [failedTask, interruptedTask], [], {
+    clock: now,
+    theme: "dark",
+  });
+  await dark.wait(100);
+  for (const [taskId, label] of [
+    ["task-failed", "今天 09:30"],
+    ["task-interrupted", "昨天 09:30"],
+  ] as const) {
+    const pillId = `task-latest-run-pill-${taskId}`;
+    expect(dark.viewStyle(`id:${pillId}`)?.backgroundColor).toBe("#dc5049ff");
+    expect(dark.viewStyle(`id:${pillId}`)?.cornerRadii).toEqual([999, 999, 999, 999]);
+    const pillLabel = dark.spanStyle(`id:${pillId} >> text:${label}`);
+    expect(pillLabel?.color).toBe("#ffffffff");
+    expect(pillLabel?.fontSize).toBe(12);
+    expect(pillLabel?.fontWeight).toBe(550);
+    expect(dark.accessibility(`id:${pillId}`)?.label).toBe("未能完成");
+    expect(dark.shows(`id:task-latest-error-icon-${taskId}`)).toBe(true);
+    expect(
+      dark.spanStyle(`id:${pillId} >> text:!`)?.color,
+    ).toBe("#ffffffff");
+  }
+  expect(dark.texts()).not.toContain("最近一次");
+  expect(dark.texts()).toContain("!");
+
+  const light = await launch(true, [failedTask], [], {
+    clock: now,
+    theme: "light",
+  });
+  await light.wait(100);
+  expect(
+    light.viewStyle("id:task-latest-run-pill-task-failed")?.backgroundColor,
+  ).toBe("#d94841ff");
+  expect(
+    light.spanStyle("id:task-latest-run-pill-task-failed >> text:今天 09:30")?.color,
+  ).toBe("#ffffffff");
+  expect(light.shows("id:task-latest-error-icon-task-failed")).toBe(true);
+  expect(
+    light.spanStyle("id:task-latest-run-pill-task-failed >> text:!")?.color,
+  ).toBe("#ffffffff");
+});
+
+test("done runs age from solid purple to soft purple to neutral gray by calendar day", async () => {
+  const now = new Date(2026, 0, 5, 10, 0, 0).getTime();
+  const todayTask = sampleTask({
+    id: "task-today",
+    title: "今天",
+    lastStatus: "success",
+    lastRunAt: new Date(2026, 0, 5, 9, 30, 0).getTime(),
+  });
+  const yesterdayTask = sampleTask({
+    id: "task-yesterday",
+    title: "昨天",
+    lastStatus: "success",
+    lastRunAt: new Date(2026, 0, 4, 9, 30, 0).getTime(),
+  });
+  const threeDaysTask = sampleTask({
+    id: "task-three-days",
+    title: "三天前",
+    lastStatus: "success",
+    lastRunAt: new Date(2026, 0, 2, 9, 30, 0).getTime(),
+  });
+  const fourDaysTask = sampleTask({
+    id: "task-four-days",
+    title: "四天前",
+    lastStatus: "success",
+    lastRunAt: new Date(2026, 0, 1, 9, 30, 0).getTime(),
+  });
+  const waitingTask = sampleTask({
+    id: "task-waiting",
+    title: "等待中的任务",
+    lastStatus: null,
+    lastRunAt: null,
+  });
+  const tasks = [
+    todayTask,
+    yesterdayTask,
+    threeDaysTask,
+    fourDaysTask,
+    waitingTask,
+  ];
+
+  const dark = await launch(true, tasks, [], { clock: now, theme: "dark" });
+  await dark.wait(100);
+  for (const [taskId, label, bg, color] of [
+    ["task-today", "今天 09:30", "#7c4dffff", "#ffffffff"],
+    ["task-yesterday", "昨天 09:30", "#7c4dff33", "#c4b5fdff"],
+    ["task-three-days", "01-02 09:30", "#7c4dff33", "#c4b5fdff"],
+    ["task-four-days", "01-01 09:30", "#ffffff14", "#a1a1aaff"],
+    ["task-waiting", "等待执行", "#ffffff14", "#a1a1aaff"],
+  ] as const) {
+    const pillId = `task-latest-run-pill-${taskId}`;
+    expect(dark.viewStyle(`id:${pillId}`)?.backgroundColor).toBe(bg);
+    expect(dark.viewStyle(`id:${pillId}`)?.cornerRadii).toEqual([999, 999, 999, 999]);
+    const pillLabel = dark.spanStyle(`id:${pillId} >> text:${label}`);
+    expect(pillLabel?.color).toBe(color);
+    expect(pillLabel?.fontSize).toBe(12);
+    expect(pillLabel?.fontWeight).toBe(550);
+    expect(dark.accessibility(`id:${pillId}`)?.label).toBe(
+      taskId === "task-waiting" ? "等待执行" : "已完成",
+    );
+    if (taskId === "task-waiting") {
+      expect(dark.shows("id:task-latest-done-icon-task-waiting")).toBe(false);
+    } else {
+      expect(dark.shows(`id:task-latest-done-icon-${taskId}`)).toBe(true);
+      expect(dark.spanStyle(`id:${pillId} >> text:✓`)?.color).toBe(color);
+    }
+  }
+  expect(dark.texts()).not.toContain("最近一次");
+  expect(dark.texts()).not.toContain("已完成");
+  expect(dark.texts()).toContain("✓");
+
+  const light = await launch(true, tasks, [], { clock: now, theme: "light" });
+  await light.wait(100);
+  for (const [taskId, label, bg, color] of [
+    ["task-today", "今天 09:30", "#7c4dffff", "#ffffffff"],
+    ["task-yesterday", "昨天 09:30", "#7c4dff1f", "#5b3fe0ff"],
+    ["task-three-days", "01-02 09:30", "#7c4dff1f", "#5b3fe0ff"],
+    ["task-four-days", "01-01 09:30", "#1c191712", "#66605aff"],
+    ["task-waiting", "等待执行", "#1c191712", "#66605aff"],
+  ] as const) {
+    const pillId = `task-latest-run-pill-${taskId}`;
+    expect(light.viewStyle(`id:${pillId}`)?.backgroundColor).toBe(bg);
+    const pillLabel = light.spanStyle(`id:${pillId} >> text:${label}`);
+    expect(pillLabel?.color).toBe(color);
+  }
+});
+
+test("shows the exact local timestamp on hovering next and latest runs", async () => {
+  const now = new Date(2026, 0, 5, 10, 0, 0).getTime();
+  const next = new Date(2026, 0, 5, 11, 0, 0).getTime();
+  const lastRunAt = new Date(2026, 0, 5, 9, 30, 0).getTime();
+  const app = await launch(
+    true,
+    [sampleTask({ lastRunAt, nextRuns: [next] })],
+    [],
+    { clock: now },
+  );
+  await app.wait(100);
+
+  await app.hover("id:task-next-run-task-oil");
+  await app.wait(400);
+  expect(app.texts()).toContain("下次执行 · 2026-01-05 11:00:00");
+
+  await app.hover("id:task-latest-run-task-oil");
+  await app.wait(400);
+  expect(app.texts()).toContain("最近一次 · 已完成 · 2026-01-05 09:30:00");
+});
+
+test("uses the full English Today label in the solid pill with no label or checkmark", async () => {
+  const now = new Date(2026, 0, 5, 10, 0, 0).getTime();
+  const task = sampleTask({
+    id: "task-en",
+    title: "Morning brief",
+    lastStatus: "success",
+    lastRunAt: new Date(2026, 0, 5, 9, 0, 0).getTime(),
+    nextRuns: [new Date(2026, 0, 5, 11, 0, 0).getTime()],
+  });
+  const app = await launch(true, [task], [], {
+    clock: now,
+    locale: "en",
+    theme: "light",
+  });
+  await app.wait(100);
+
+  const texts = app.texts();
+  expect(texts).toContain("Today 09:00");
+  expect(texts).toContain("Today 11:00");
+  expect(texts).not.toContain("Latest run");
+  expect(texts).not.toContain("Done");
+  expect(texts).toContain("✓");
+  expect(app.shows("id:task-next-run-task-en-value")).toBe(false);
+  expect(app.shows("id:task-latest-run-task-en-value")).toBe(false);
+  expect(app.viewStyle("id:task-next-run-task-en-today-pill")?.backgroundColor).toBe(
+    "#7c4dffff",
+  );
+  expect(
+    app.spanStyle("id:task-next-run-task-en-today-pill >> text:Today 11:00")?.color,
+  ).toBe("#ffffffff");
+  expect(app.viewStyle("id:task-latest-run-pill-task-en")?.backgroundColor).toBe(
+    "#7c4dffff",
+  );
+  expect(
+    app.spanStyle("id:task-latest-run-pill-task-en >> text:Today 09:00")?.color,
+  ).toBe("#ffffffff");
+  expect(app.shows("id:task-latest-done-icon-task-en")).toBe(true);
+  expect(app.shows("id:task-latest-loading-task-en")).toBe(false);
+  expect(app.accessibility("id:task-latest-run-pill-task-en")?.label).toBe("Done");
 });
 
 test("a paused routine dims and says it is paused", async () => {
@@ -934,15 +1642,18 @@ test("a paused routine dims and says it is paused", async () => {
 
   const texts = app.texts();
   expect(texts).toContain("已暂停");
-  expect(texts).toContain("已完成");
+  expect(texts).not.toContain("已完成");
+  expect(texts).not.toContain("最近一次");
   expect(texts).not.toContain("暂无计划");
 
-  // The manual run goes dashed and dim, its glyph dropping to the tertiary
-  // tone, so a paused card's only live control reads apart from a live one.
+  // The manual run inside the overflow menu dims so a paused card's only live
+  // control reads apart from a live one.
+  await app.press("id:task-more-task-oil");
+  await app.waitFor("id:task-more-menu-task-oil");
   const run = app.viewStyle("id:task-run-task-oil");
   if (run === null) throw new Error("the run control did not lay out");
   expect(run.opacity).toBeLessThan(1);
-  expect(app.spanStyle("id:task-run-task-oil >> text:▷").color).toBe("#84868eff");
+  expect(app.spanStyle("id:task-run-task-oil >> text:▷").color).toBe("#141517ff");
 
   // Dimmed or not, it still opens the same manual-run confirmation.
   await app.press("id:task-run-task-oil");
@@ -955,10 +1666,13 @@ test("runs a routine once from the board without opening it", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
 
-  // The run control asks first: the confirmation names the routine and only
-  // the confirmed action starts the run.
+  // The run control inside the overflow menu asks first: the confirmation
+  // names the routine and only the confirmed action starts the run.
+  await app.press("id:task-more-task-oil");
+  await app.waitFor("id:task-more-menu-task-oil");
   await app.press("id:task-run-task-oil");
   await app.waitFor("id:run-confirm");
+  expect(app.shows("id:task-more-menu-task-oil")).toBe(false);
   expect(app.texts()).toContain("立即运行「深圳与杭州每日油价查询」？");
 
   await app.press("id:run-confirm-action");
@@ -975,6 +1689,8 @@ test("cancelling the run confirmation starts nothing", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
 
+  await app.press("id:task-more-task-oil");
+  await app.waitFor("id:task-more-menu-task-oil");
   await app.press("id:task-run-task-oil");
   await app.waitFor("id:run-confirm");
 
@@ -990,15 +1706,20 @@ test("cancelling the run confirmation starts nothing", async () => {
 test("the card switch turns a routine on and off", async () => {
   const app = await launch(true, [sampleTask()]);
   await app.wait(100);
-  expect(app.texts()).toContain("已完成");
+  expect(app.shows("id:task-latest-run-pill-task-oil")).toBe(true);
+  expect(app.texts()).not.toContain("最近一次");
+  expect(app.texts()).not.toContain("已完成");
 
+  await app.press("id:task-more-task-oil");
+  await app.waitFor("id:task-more-menu-task-oil");
   await app.press("id:task-switch-task-oil");
   await app.wait(20);
 
-  // The press belongs to the switch: the board stays open, the badge and
-  // the toast follow the new value.
+  // The press belongs to the switch: the board stays open, the menu stays
+  // open for more flips, and the badge and toast follow the new value.
   expect(app.shows("id:task-list")).toBe(true);
   expect(app.shows("id:task-detail")).toBe(false);
+  expect(app.shows("id:task-more-menu-task-oil")).toBe(true);
   const paused = app.texts();
   expect(paused).toContain("已暂停");
   expect(paused).toContain("已暂停「深圳与杭州每日油价查询」的自动执行");
@@ -1897,7 +2618,7 @@ test("turns the external quick link on and resets it", async () => {
   await app.waitUntil(() => app.texts().includes("已生成新的快捷链接，旧链接不再有效"));
 });
 
-test("the delete action always wears its quiet danger surface", async () => {
+test("the delete action wears a solid danger surface", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
@@ -1906,9 +2627,9 @@ test("the delete action always wears its quiet danger surface", async () => {
   await app.press("id:detail-more");
   await app.waitFor("id:detail-delete");
 
-  // Delete is a button, not a bare link: a tinted surface and a hairline that
-  // stay on by default, and the same height as the Edit beside it.
-  expect(app.viewStyle("id:detail-delete")?.backgroundColor).toBe("#d977771a");
+  // Delete is a solid danger button with no hairline, and the same height as
+  // the Edit beside it.
+  expect(app.viewStyle("id:detail-delete")?.backgroundColor).toBe("#dc5049ff");
   const deleteButton = app.layout("id:detail-delete");
   const editButton = app.layout("id:detail-edit");
   if (deleteButton === null || editButton === null) {
@@ -2799,37 +3520,48 @@ test("turning hideOnClose off makes closing the window quit the app", async () =
   expect(app.window("main").state()).toBeNull();
 });
 
-test("the latest-run row puts the run time before its status", async () => {
-  const runAt = new Date(2026, 0, 5, 9, 30).getTime();
-  const now = new Date();
-  const stamp =
-    runAt !== 0 &&
-    now.getFullYear() === 2026 &&
-    now.getMonth() === 0 &&
-    now.getDate() === 5
-      ? "09:30"
-      : "01-05 09:30";
-  const app = await launch(true, [
-    sampleTask({ lastRunAt: runAt, lastStatus: "success" }),
-    sampleTask({
-      id: "task-wait",
-      title: "等待中的任务",
-      lastRunAt: null,
-      lastStatus: null,
-    }),
-  ]);
+test("the latest-run row is one pill and a never-run task shows the waiting label", async () => {
+  const now = new Date(2026, 0, 5, 10, 0, 0).getTime();
+  const runAt = new Date(2026, 0, 5, 9, 30, 0).getTime();
+  const app = await launch(
+    true,
+    [
+      sampleTask({ lastRunAt: runAt, lastStatus: "success" }),
+      sampleTask({
+        id: "task-wait",
+        title: "等待中的任务",
+        lastRunAt: null,
+        lastStatus: null,
+      }),
+    ],
+    [],
+    { clock: now },
+  );
   await app.wait(100);
 
-  const label = app.layout("id:task-latest-run-task-oil >> text:最近一次");
-  const time = app.layout(`id:task-latest-run-task-oil >> text:${stamp}`);
-  const status = app.layout("id:task-latest-run-task-oil >> text:已完成");
-  if (label === null || time === null || status === null) {
-    throw new Error("the latest-run row did not lay out its time before status");
+  const latest = app.layout("id:task-latest-run-task-oil");
+  const pill = app.layout("id:task-latest-run-pill-task-oil");
+  const time = app.layout("id:task-latest-run-pill-task-oil >> text:今天 09:30");
+  if (latest === null || pill === null || time === null) {
+    throw new Error("the latest-run row did not lay out its single pill");
   }
-  expect(label.x).toBeLessThan(time.x);
-  expect(time.x).toBeLessThan(status.x);
-  expect(Math.abs(time.y - status.y)).toBeLessThanOrEqual(1);
-  expect(app.shows("id:task-latest-run-task-wait")).toBe(true);
+  expect(pill.x).toBeGreaterThanOrEqual(latest.x);
+  expect(pill.x + pill.width).toBeLessThanOrEqual(latest.x + latest.width + 1);
+  expect(time.x).toBeGreaterThanOrEqual(pill.x);
+  expect(app.shows("id:task-latest-run-task-oil >> text:最近一次")).toBe(false);
+  expect(app.shows("id:task-latest-run-task-oil >> text:已完成")).toBe(false);
+  expect(app.shows("id:task-latest-run-pill-task-wait")).toBe(true);
+  expect(
+    app.viewStyle("id:task-latest-run-pill-task-wait")?.backgroundColor,
+  ).toBe("#ffffff14");
+  expect(
+    app.spanStyle("id:task-latest-run-pill-task-wait >> text:等待执行")?.color,
+  ).toBe("#a1a1aaff");
+  expect(app.accessibility("id:task-latest-run-pill-task-wait")?.label).toBe(
+    "等待执行",
+  );
+  expect(app.shows("id:task-latest-done-icon-task-wait")).toBe(false);
+  expect(app.shows("id:task-latest-error-icon-task-wait")).toBe(false);
   expect(app.texts()).toContain("等待执行");
 });
 
@@ -3239,16 +3971,20 @@ test("enables notification channels from the task card and tunes rules in the ta
   });
   await app.wait(100);
 
-  // The task card's bell opens the channel picker; switching a channel on
-  // binds it and marks the bell.
-  await app.press("id:task-notify-task-oil");
+  // The task card's overflow menu carries the channel picker; switching a
+  // channel on binds it without closing the menu.
+  await app.press("id:task-more-task-oil");
+  await app.waitFor("id:task-more-menu-task-oil");
   await app.waitFor("id:task-notification-popover-task-oil");
   expect(app.texts()).toContain("完成后通知");
   expect(app.texts()).toContain("团队提醒");
   expect(app.texts()).toContain("机器人通知");
   await app.press("id:task-notification-switch-task-oil-channel-webhook");
   await app.waitUntil(() => app.texts().includes("已更新完成通知设置"));
-  await app.waitFor("id:task-notify-dot-task-oil");
+  await app.waitUntil(
+    () =>
+      app.accessibility("id:task-notification-switch-task-oil-channel-webhook")?.checked === "true",
+  );
   await app.press("id:task-notification-switch-task-oil-channel-bot");
   await app.waitUntil(
     () =>
@@ -3315,7 +4051,8 @@ test("a channel turned off in Settings cannot be enabled from the task card", as
     channels: [sampleWebhookChannel({ enabled: false }), sampleBotChannel()],
   });
   await app.wait(100);
-  await app.press("id:task-notify-task-oil");
+  await app.press("id:task-more-task-oil");
+  await app.waitFor("id:task-more-menu-task-oil");
   await app.waitFor("id:task-notification-popover-task-oil");
   await app.waitFor("id:task-notification-row-task-oil-channel-webhook");
   expect(app.texts()).toContain("Discord Webhook · 已在设置中停用");
@@ -3329,7 +4066,10 @@ test("a channel turned off in Settings cannot be enabled from the task card", as
   // A live channel beside it still switches on normally.
   await app.press("id:task-notification-switch-task-oil-channel-bot");
   await app.waitUntil(() => app.texts().includes("已更新完成通知设置"));
-  await app.waitFor("id:task-notify-dot-task-oil");
+  await app.waitUntil(
+    () =>
+      app.accessibility("id:task-notification-switch-task-oil-channel-bot")?.checked === "true",
+  );
 });
 
 test("points to Settings when a task has no notification channels yet", async () => {
@@ -3346,6 +4086,21 @@ test("points to Settings when a task has no notification channels yet", async ()
   await app.press("id:task-notifications-open-settings");
   await app.waitFor("id:settings-view");
   expect(app.shows("id:detail-settings-sheet")).toBe(false);
+  expect(app.texts()).toContain("通知渠道");
+});
+
+test("opens notification settings from the card overflow menu when no channels exist", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()]);
+  await app.wait(100);
+
+  await app.press("id:task-more-task-oil");
+  await app.waitFor("id:task-more-menu-task-oil");
+  await app.waitFor("id:task-notification-empty-task-oil");
+  expect(app.texts()).toContain("还没有可用的通知渠道，先在设置里添加一个。");
+
+  await app.press("id:task-notification-open-settings-task-oil");
+  await app.waitFor("id:settings-view");
+  expect(app.shows("id:task-more-menu-task-oil")).toBe(false);
   expect(app.texts()).toContain("通知渠道");
 });
 
@@ -3465,7 +4220,8 @@ test("binds a Telegram Bot channel with signed numeric and @channel overrides in
     channels: [sampleTelegramChannel()],
   });
   await app.wait(100);
-  await app.press("id:task-notify-task-oil");
+  await app.press("id:task-more-task-oil");
+  await app.waitFor("id:task-more-menu-task-oil");
   await app.waitFor("id:task-notification-popover-task-oil");
   expect(app.texts()).toContain("Telegram 提醒");
   expect(app.texts()).toContain("Telegram Bot");

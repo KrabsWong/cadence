@@ -614,6 +614,8 @@ function TaskSettingsSheet(props: {
           />
         </View>
 
+        <View style={sheetSectionDividerStyle()} />
+
         <SheetSection label={t("settingsNextRuns")}>
           <View testID="detail-settings-next-runs" style={{ gap: 5 }}>
             <If when={!props.enabled}>
@@ -632,10 +634,12 @@ function TaskSettingsSheet(props: {
           </View>
         </SheetSection>
 
+        <View style={sheetSectionDividerStyle()} />
+
         <View style={{ gap: 8 }}>
           <View style={triggerRowStyle()}>
             <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-              <Text style={sheetRowTitleStyle()}>{t("triggerTitle")}</Text>
+              <Text style={sheetSectionTitleStyle()}>{t("triggerTitle")}</Text>
               <Text style={sheetHintStyle()}>
                 {props.webhookGlobalEnabled ? t("triggerDesc") : t("triggerGlobalOffDesc")}
               </Text>
@@ -686,8 +690,9 @@ function TaskSettingsSheet(props: {
           </View>
         </View>
 
+        <View style={sheetSectionDividerStyle()} />
+
         <SheetSection label={t("taskNotificationsTitle")}>
-          <Text style={sheetHintStyle()}>{t("taskNotificationsDesc")}</Text>
           <If when={notificationChannels().length === 0}>
             <View testID="task-notifications-empty" style={{ gap: 8 }}>
               <Text style={sheetProseStyle()}>{t("taskNotificationsEmpty")}</Text>
@@ -705,9 +710,6 @@ function TaskSettingsSheet(props: {
             </View>
           </If>
           <If when={notificationChannels().length > 0}>
-            <Text testID="task-notifications-detail-hint" style={sheetHintStyle()}>
-              {t("taskNotificationsDetailHint")}
-            </Text>
             <If when={boundChannels().length === 0}>
               <Text testID="task-notifications-none-bound" style={sheetProseStyle()}>
                 {t("taskNotificationsNoneBound")}
@@ -735,10 +737,10 @@ function TaskSettingsSheet(props: {
                     return (
                       <View
                         testID={`task-notification-channel-${channel().id}`}
-                        style={{ gap: 8 }}
+                        style={sheetChannelCardStyle()}
                       >
                         <View style={{ gap: 3 }}>
-                          <Text style={sheetRowTitleStyle()}>
+                          <Text style={sheetChannelTitleStyle(channel().enabled)}>
                             {channel().name}
                           </Text>
                           <Text
@@ -818,7 +820,7 @@ function TaskSettingsSheet(props: {
                 disabled={props.deleting}
                 onPress={props.onConfirmDelete}
                 style={deleteConfirmButtonStyle()}
-                hoverStyle={{ backgroundColor: palette().warnSoft }}
+                hoverStyle={{ backgroundColor: deleteHoverBackground() }}
                 disabledStyle={{ opacity: 0.55 }}
               >
                 <Text style={deleteConfirmButtonTextStyle()}>
@@ -847,7 +849,7 @@ function TaskSettingsSheet(props: {
               accessibilityLabel={t("deleteTask")}
               onPress={props.onAskDelete}
               style={deleteLinkStyle()}
-              hoverStyle={{ backgroundColor: "#D977772E" }}
+              hoverStyle={{ backgroundColor: deleteHoverBackground() }}
             >
               <Text style={deleteLinkTextStyle()}>{t("deleteTask")}</Text>
             </Button>
@@ -874,7 +876,7 @@ function TaskSettingsSheet(props: {
 function SheetSection(props: { label: string; children?: JSX.Element }) {
   return (
     <View style={{ gap: 8 }}>
-      <Text style={sheetLabelStyle()}>{props.label}</Text>
+      <Text style={sheetSectionTitleStyle()}>{props.label}</Text>
       {props.children}
     </View>
   );
@@ -1197,6 +1199,47 @@ function closeButtonTextStyle(): TextStyle {
   };
 }
 
+/** Top-level heading inside the sheet: same crisp weight as the other
+ *  major section titles (`Next runs`, `Quick link trigger`, ...). */
+function sheetSectionTitleStyle(): TextStyle {
+  return {
+    fontSize: typography.body,
+    lineHeight: lineHeights.body,
+    fontWeight: 600,
+    color: palette().textPrimary,
+  };
+}
+
+/** One tier below a section heading: a notification channel's own name. */
+function sheetChannelTitleStyle(enabled: boolean): TextStyle {
+  return {
+    fontSize: typography.caption + 1,
+    lineHeight: lineHeights.caption + 2,
+    fontWeight: 550,
+    color: enabled ? palette().textPrimary : palette().textSecondary,
+  };
+}
+
+/** A quiet well that groups one notification channel under its section. */
+function sheetChannelCardStyle(): ViewStyle {
+  return {
+    backgroundColor: palette().well,
+    borderWidth: 1,
+    borderColor: palette().divider,
+    borderRadius: radii.control,
+    padding: 12,
+    gap: 10,
+  };
+}
+
+/** A barely-there rule between the sheet's major sections. */
+function sheetSectionDividerStyle(): ViewStyle {
+  return {
+    height: 1,
+    backgroundColor: palette().divider,
+  };
+}
+
 function sheetLabelStyle(): TextStyle {
   return {
     fontSize: typography.caption,
@@ -1314,9 +1357,11 @@ function outlineButtonTextStyle(): TextStyle {
   };
 }
 
-/** Delete wears its danger quietly but always: a tinted surface and a hairline
- *  at the same height as Edit, so the footer reads as two equal controls
- *  rather than a link beside a button. */
+/** Delete is a solid danger button in the footer, the same height as Edit. */
+function deleteHoverBackground(): string {
+  return resolvedScheme() === "light" ? "#C53B35" : "#E05B54";
+}
+
 function deleteLinkStyle(): ViewStyle {
   return {
     height: 30,
@@ -1325,9 +1370,8 @@ function deleteLinkStyle(): ViewStyle {
     alignItems: "center",
     justifyContent: "center",
     borderRadius: radii.control,
-    backgroundColor: "#D977771A",
-    borderWidth: 1,
-    borderColor: "#D9777740",
+    backgroundColor: palette().errorBg,
+    borderWidth: 0,
   };
 }
 
@@ -1336,7 +1380,7 @@ function deleteLinkTextStyle(): TextStyle {
     fontSize: typography.caption,
     lineHeight: lineHeights.caption,
     fontWeight: 550,
-    color: "#D97777",
+    color: palette().errorText,
   };
 }
 
@@ -1400,7 +1444,8 @@ function deleteConfirmButtonStyle(): ViewStyle {
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: radii.control,
-    backgroundColor: palette().warnSoft,
+    backgroundColor: palette().errorBg,
+    borderWidth: 0,
   };
 }
 
@@ -1409,6 +1454,6 @@ function deleteConfirmButtonTextStyle(): TextStyle {
     fontSize: typography.caption,
     lineHeight: lineHeights.caption,
     fontWeight: 600,
-    color: palette().warnText,
+    color: palette().errorText,
   };
 }

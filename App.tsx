@@ -1,5 +1,5 @@
 /**
- * Cadence's window: an 888 × 740 canvas with one blocking preflight
+ * Cadence's window: a 580 × 740 canvas with one blocking preflight
  * view and the top-level sections behind it.
  *
  * Tasks is the routine board, with each card opening its own detail page;
@@ -827,7 +827,7 @@ function Root() {
       }}
       title={t("appName")}
       titleBar={{ style: "hidden", height: 38 }}
-      defaultSize={{ width: 888, height: 740 }}
+      defaultSize={{ width: 580, height: 740 }}
       minSize={{ width: 528, height: 620 }}
       defaultPosition="center"
     >

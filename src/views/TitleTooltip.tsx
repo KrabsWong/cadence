@@ -23,6 +23,8 @@ export default function TitleTooltip(props: {
   text: () => string;
   /** Minimum visual units before the tooltip activates (default 18). */
   minUnits?: number;
+  /** Keep the tooltip on even for short strings. */
+  always?: boolean;
 }) {
   const threshold = props.minUnits ?? 18;
   return (
@@ -31,7 +33,7 @@ export default function TitleTooltip(props: {
       align="start"
       offset={6}
       delay={260}
-      disabled={visualUnits(props.text().trim()) < threshold}
+      disabled={props.always !== true && visualUnits(props.text().trim()) < threshold}
       style={{
         maxWidth: 360,
         paddingHorizontal: 10,
