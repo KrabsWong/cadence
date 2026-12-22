@@ -178,6 +178,8 @@ export interface TaskItem {
   outputMode: string;
   /** `amber`, `sage`, or `slate`. */
   iconType: string;
+  /** Optional colorful task icon id selected by the user. */
+  icon?: string | null;
   enabled: boolean;
   webhookEnabled: boolean;
   webhookToken: string;
@@ -208,6 +210,8 @@ export interface TaskDraft {
   outputMode: string;
   /** `amber`, `sage`, or `slate`. */
   iconType: string;
+  /** Optional colorful task icon id selected by the user. */
+  icon?: string | null;
   /** The user's original document: what the task does, in their own words.
    *  Stored verbatim and never rewritten. */
   summaryHuman: string;

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The schema version written to `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// The maximum number of sequential steps a task may decompose into.
 pub const MAX_TASK_STEPS: usize = 4;
@@ -327,6 +327,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     schedule_human_en   TEXT NOT NULL DEFAULT '',
     output_mode         TEXT NOT NULL DEFAULT 'table',
     icon_type           TEXT NOT NULL DEFAULT 'amber',
+    icon                TEXT,
     enabled             INTEGER NOT NULL DEFAULT 1,
     webhook_enabled     INTEGER NOT NULL DEFAULT 0,
     webhook_token       TEXT NOT NULL UNIQUE,
@@ -511,6 +512,9 @@ pub struct TaskItem {
     pub output_mode: String,
     /// `amber`, `sage`, or `slate`.
     pub icon_type: String,
+    /// Optional colorful task icon id selected by the user.
+    #[serde(default)]
+    pub icon: Option<String>,
     /// Whether the scheduler fires it.
     pub enabled: bool,
     /// Whether its webhook trigger is on.
@@ -565,6 +569,9 @@ pub struct TaskDraft {
     /// `amber`, `sage`, or `slate`.
     #[serde(alias = "icon_type")]
     pub icon_type: String,
+    /// Optional colorful task icon id selected by the user.
+    #[serde(default)]
+    pub icon: Option<String>,
     /// The user's original document, kept verbatim: their own words for what
     /// the task does. The assistant never rewrites it.
     #[serde(alias = "summary_human")]
@@ -862,7 +869,7 @@ impl Db {
             "SELECT t.id, t.title, t.user_input, t.task_prompt,
                     t.what_it_does, t.expected_result, t.cron_expr,
                     t.schedule_human_zh, t.schedule_human_en, t.output_mode,
-                    t.icon_type, t.enabled, t.webhook_enabled, t.webhook_token,
+                    t.icon_type, t.icon, t.enabled, t.webhook_enabled, t.webhook_token,
                     t.last_fired_minute, t.created_at, t.updated_at, t.steps_json,
                     (SELECT r.status FROM task_runs r
                       WHERE r.task_id = t.id
@@ -891,7 +898,7 @@ impl Db {
                 "SELECT id, title, user_input, task_prompt,
                         what_it_does, expected_result, cron_expr,
                         schedule_human_zh, schedule_human_en, output_mode,
-                        icon_type, enabled, webhook_enabled, webhook_token,
+                        icon_type, icon, enabled, webhook_enabled, webhook_token,
                         last_fired_minute, created_at, updated_at, steps_json
                    FROM tasks WHERE id = ?1",
                 params![task_id],
@@ -1261,6 +1268,7 @@ impl Db {
         let now = now_ms();
         let output_mode = default_if_empty(&draft.output_mode, "table");
         let icon_type = default_if_empty(&draft.icon_type, "amber");
+        let icon = normalize_task_icon(&draft.icon);
         // The user's own document and the polished plan are stored apart, so
         // editing one never overwrites the other.
         let what_it_does = original_document(draft, user_input);
@@ -1273,10 +1281,10 @@ impl Db {
             "INSERT INTO tasks (
                 id, title, user_input, task_prompt, what_it_does, expected_result,
                 cron_expr, schedule_human_zh, schedule_human_en, output_mode,
-                icon_type, enabled, webhook_enabled, webhook_token,
+                icon_type, icon, enabled, webhook_enabled, webhook_token,
                 last_fired_minute, created_at, updated_at, steps_json
              ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, 1, ?12, NULL, ?13, ?13, ?14
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, 1, ?13, NULL, ?14, ?14, ?15
              )",
             params![
                 id,
@@ -1290,6 +1298,7 @@ impl Db {
                 draft.schedule_human_en.trim(),
                 output_mode,
                 icon_type,
+                icon,
                 token,
                 now,
                 steps_json,
@@ -1319,6 +1328,7 @@ impl Db {
         let now = now_ms();
         let output_mode = default_if_empty(&draft.output_mode, "table");
         let icon_type = default_if_empty(&draft.icon_type, "amber");
+        let icon = normalize_task_icon(&draft.icon);
         let what_it_does = original_document(draft, user_input);
         let expected_result = draft.expected_result.trim().to_owned();
         let task_prompt = execution_instruction(draft, &what_it_does);
@@ -1337,8 +1347,9 @@ impl Db {
                     schedule_human_en = ?9,
                     output_mode = ?10,
                     icon_type = ?11,
-                    updated_at = ?12,
-                    steps_json = ?13
+                    icon = ?12,
+                    updated_at = ?13,
+                    steps_json = ?14
               WHERE id = ?1",
             params![
                 task_id,
@@ -1352,6 +1363,7 @@ impl Db {
                 draft.schedule_human_en.trim(),
                 output_mode,
                 icon_type,
+                icon,
                 now,
                 steps_json,
             ],
@@ -2114,6 +2126,18 @@ fn migrate(conn: &Connection) -> Result<(), DbError> {
         )?;
     }
 
+    // v5 adds the optional per-task colorful SVG icon id. Existing rows keep
+    // NULL, meaning no icon is shown.
+    if current < 5 {
+        let has_icon = table_has_column(conn, "tasks", "icon")?;
+        let mut batch = String::from("BEGIN;\n");
+        if !has_icon {
+            batch.push_str("ALTER TABLE tasks ADD COLUMN icon TEXT;\n");
+        }
+        batch.push_str("PRAGMA user_version = 5;\nCOMMIT;");
+        conn.execute_batch(&batch)?;
+    }
+
     Ok(())
 }
 
@@ -2144,19 +2168,29 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
         schedule_human_en: row.get(8)?,
         output_mode: row.get(9)?,
         icon_type: row.get(10)?,
-        enabled: row.get(11)?,
-        webhook_enabled: row.get(12)?,
-        webhook_token: row.get(13)?,
+        icon: row.get(11)?,
+        enabled: row.get(12)?,
+        webhook_enabled: row.get(13)?,
+        webhook_token: row.get(14)?,
         webhook_url: String::new(),
-        last_fired_minute: row.get(14)?,
+        last_fired_minute: row.get(15)?,
         last_status: None,
         last_run_at: None,
         next_runs: Vec::new(),
-        steps: parse_steps_json(&row.get::<_, String>(17)?),
+        steps: parse_steps_json(&row.get::<_, String>(18)?),
         notifications: Vec::new(),
-        created_at: row.get(15)?,
-        updated_at: row.get(16)?,
+        created_at: row.get(16)?,
+        updated_at: row.get(17)?,
     })
+}
+
+/// Trims an icon id and turns a blank value into `None`, since an empty
+/// string means the user chose no icon.
+fn normalize_task_icon(icon: &Option<String>) -> Option<String> {
+    icon.as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 fn parse_steps_json(raw: &str) -> Vec<TaskStep> {
@@ -2168,8 +2202,8 @@ fn parse_steps_json(raw: &str) -> Vec<TaskStep> {
 
 fn task_with_last_run_from_row(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
     let mut task = task_from_row(row)?;
-    task.last_status = row.get(18)?;
-    task.last_run_at = row.get(19)?;
+    task.last_status = row.get(19)?;
+    task.last_run_at = row.get(20)?;
     Ok(task)
 }
 
@@ -2271,6 +2305,7 @@ mod tests {
             task_prompt: "获取深圳、杭州两地当日最新油价".to_owned(),
             output_mode: "table".to_owned(),
             icon_type: "amber".to_owned(),
+            icon: None,
             summary_human: "获取两地油价并按标号整理".to_owned(),
             expected_result: "一张按城市与油品标号逐行对比的价格表，并附一句整体走势说明".to_owned(),
             steps: Vec::new(),
@@ -2584,6 +2619,47 @@ mod tests {
             settings.device_name,
             crate::env::normalize_device_name(&"机".repeat(100))
         );
+    }
+
+    #[test]
+    fn task_icon_persists_and_clears_when_blank() {
+        let (_dir, db) = open_temp("task-icon");
+
+        let mut draft = sample_draft();
+        let plain = db.create_task(&draft, "查油价").unwrap();
+        assert_eq!(plain.icon, None);
+
+        draft.icon = Some("rocket".to_owned());
+        let created = db.create_task(&draft, "查油价").unwrap();
+        assert_eq!(created.icon.as_deref(), Some("rocket"));
+        assert_eq!(
+            db.get_task(&created.id).unwrap().unwrap().icon.as_deref(),
+            Some("rocket")
+        );
+        assert_eq!(
+            db.list_tasks()
+                .unwrap()
+                .into_iter()
+                .find(|task| task.id == created.id)
+                .unwrap()
+                .icon
+                .as_deref(),
+            Some("rocket")
+        );
+
+        draft.icon = Some("  calendar  ".to_owned());
+        let updated = db.update_task(&created.id, &draft, "查油价").unwrap().unwrap();
+        assert_eq!(updated.icon.as_deref(), Some("calendar"));
+
+        draft.icon = Some("   ".to_owned());
+        let cleared_blank = db.update_task(&created.id, &draft, "查油价").unwrap().unwrap();
+        assert_eq!(cleared_blank.icon, None);
+
+        draft.icon = Some("star".to_owned());
+        db.update_task(&created.id, &draft, "查油价").unwrap();
+        draft.icon = None;
+        let cleared_none = db.update_task(&created.id, &draft, "查油价").unwrap().unwrap();
+        assert_eq!(cleared_none.icon, None);
     }
 
     #[test]

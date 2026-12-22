@@ -21,6 +21,7 @@ import { Button, Popover, Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import spinnerIcon from "../../assets/spinner.svg";
 import type { TaskItem } from "../api/chrono";
+import { resolveTaskIcon } from "../taskIcons";
 import {
   askRunTask,
   openTaskDetail,
@@ -197,6 +198,13 @@ function TaskCard(props: { task: () => TaskItem; now: () => number }) {
           hoverStyle={{ opacity: 0.78 }}
         >
           <View style={cardMainTextStyle()}>
+            <If when={resolveTaskIcon(props.task().icon) !== null}>
+              <Image
+                testID="task-card-icon"
+                src={resolveTaskIcon(props.task().icon)!}
+                style={cardTitleIconStyle()}
+              />
+            </If>
             <Text
               style={titleStyle()}
               tooltip={<TitleTooltip text={() => props.task().title} minUnits={20} />}
@@ -534,13 +542,24 @@ function cardMainStyle(): ViewStyle {
 
 function cardMainTextStyle(): ViewStyle {
   return {
-    alignItems: "flex-start",
-    gap: 3,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    minWidth: 0,
+  };
+}
+
+function cardTitleIconStyle(): ImageStyle {
+  return {
+    width: 16,
+    height: 16,
+    flexShrink: 0,
   };
 }
 
 function titleStyle(): TextStyle {
   return {
+    flexShrink: 1,
     minWidth: 0,
     fontSize: typography.base,
     lineHeight: lineHeights.base,

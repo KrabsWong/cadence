@@ -13,8 +13,8 @@
  * the task list.
  */
 
-import { Clipboard, Text, View, effect, signal, untracked } from "nsh";
-import type { InputStyle, JSX, TextStyle, ViewStyle } from "nsh";
+import { Clipboard, Image, Scroll, Text, View, effect, signal, untracked } from "nsh";
+import type { ImageStyle, InputStyle, JSX, TextStyle, ViewStyle } from "nsh";
 import { Button, Input, Switch, Tab, Tabs } from "nsh/base";
 import { t } from "nsh/i18n";
 import * as api from "../api/chrono";
@@ -46,6 +46,7 @@ import {
 } from "../state/scheduleBuilder";
 import type { ManualScheduleConfig } from "../state/scheduleBuilder";
 import { lineHeights, radii, typography } from "../theme/tokens";
+import { TASK_ICONS } from "../taskIcons";
 import PlanStepsPreview from "./PlanStepsPreview";
 import SchedulePicker from "./SchedulePicker";
 import type { ScheduleMode } from "./SchedulePicker";
@@ -87,6 +88,7 @@ function draftFromTask(task: TaskItem): TaskDraft {
     taskPrompt: task.taskPrompt,
     outputMode: task.outputMode,
     iconType: task.iconType,
+    icon: task.icon ?? null,
     summaryHuman: originalDocument(task),
     expectedResult: (task.expectedResult ?? "").trim(),
     steps: task.steps ?? [],
@@ -119,6 +121,7 @@ export default function TaskSettingsPanel() {
   const plan = signal<TaskDraft | null>(null);
   const baselineTitle = signal("");
   const baselineWhat = signal("");
+  const baselineIcon = signal<string | null>(null);
   const baselineScheduleMode = signal<ScheduleMode>("auto");
   const refreshing = signal(false);
   const saving = signal(false);
@@ -166,6 +169,7 @@ export default function TaskSettingsPanel() {
     planChanged.set(false);
     baselineTitle.set(opening.title);
     baselineWhat.set(opening.summaryHuman);
+    baselineIcon.set(opening.icon ?? null);
     baselineScheduleMode.set("auto");
   });
 
@@ -198,10 +202,22 @@ export default function TaskSettingsPanel() {
     return (
       title() !== baselineTitle() ||
       whatInput() !== baselineWhat() ||
+      (plan()?.icon ?? null) !== baselineIcon() ||
       scheduleMode() !== baselineScheduleMode() ||
       (scheduleMode() === "manual" && manualTouched()) ||
       planChanged()
     );
+  }
+
+  /** The icon currently chosen in the draft, or null for plain text. */
+  function selectedIcon(): string | null {
+    return plan()?.icon ?? null;
+  }
+
+  function setTaskIcon(icon: string | null): void {
+    const current = plan();
+    if (current === null) return;
+    plan.set({ ...current, icon });
   }
 
   /** The manual rule as a person would say it, in the current language. */
@@ -273,6 +289,7 @@ export default function TaskSettingsPanel() {
     planChanged.set(false);
     baselineTitle.set(opening.title);
     baselineWhat.set(opening.summaryHuman);
+    baselineIcon.set(opening.icon ?? null);
     baselineScheduleMode.set("auto");
   }
 
@@ -291,6 +308,7 @@ export default function TaskSettingsPanel() {
       return;
     }
     const targetId = target.id;
+    const keptIcon = selectedIcon();
     refreshing.set(true);
     notice.set(null);
     const stopTimer = startTimer();
@@ -304,6 +322,7 @@ export default function TaskSettingsPanel() {
           ...result.draft,
           title: title().trim() || result.draft.title,
           summaryHuman: what,
+          icon: keptIcon,
           steps: result.draft.steps ?? [],
         };
         // In manual mode the assistant still shapes the expected result and
@@ -346,6 +365,7 @@ export default function TaskSettingsPanel() {
       ...current,
       title: nextTitle,
       summaryHuman: what,
+      icon: current.icon ?? null,
       expectedResult: expected,
       taskPrompt: expected.length > 0 ? expected : what,
       steps: current.steps ?? [],
@@ -376,6 +396,7 @@ export default function TaskSettingsPanel() {
       planChanged.set(false);
       baselineTitle.set(nextTitle);
       baselineWhat.set(what);
+      baselineIcon.set(nextDraft.icon ?? null);
       baselineScheduleMode.set("auto");
       await refreshTasks();
       showToast(t("editUpdatedToast", { title: savedTitle }));
@@ -652,8 +673,15 @@ export default function TaskSettingsPanel() {
   }
 
   return (
-    <View testID="task-settings-panel" style={panelStyle()}>
-      {/* -------------------- 任务与计划 -------------------- */}
+    <View style={{ flex: 1, minHeight: 0 }}>
+      <Scroll
+        testID="detail-scroll"
+        style={{ flex: 1 }}
+        contentStyle={{ paddingHorizontal: 22, paddingTop: 12, paddingBottom: 28 }}
+        scrollbar={false}
+      >
+        <View testID="task-settings-panel" style={panelStyle()}>
+          {/* -------------------- 任务与计划 -------------------- */}
       <SettingsSection title={t("settingsSectionPlan")}>
         <View style={{ gap: 6 }}>
           <Text style={fieldLabelStyle()}>{t("createNameLabel")}</Text>
@@ -665,6 +693,47 @@ export default function TaskSettingsPanel() {
             onChange={(event) => title.set(event.value)}
             style={singleLineInputStyle()}
           />
+        </View>
+
+        <View style={{ gap: 6 }}>
+          <Text style={fieldLabelStyle()}>{t("taskSettingsIconLabel")}</Text>
+          <View testID="task-settings-icon-picker" style={iconPickerStyle()}>
+            <View
+              testID="task-settings-icon-none"
+              role="button"
+              accessibilityLabel={t("taskSettingsIconNone")}
+              accessibilityState={{ selected: selectedIcon() === null }}
+              onPress={() => setTaskIcon(null)}
+              style={iconNoneOptionStyle(selectedIcon() === null)}
+              hoverStyle={{ backgroundColor: palette().cardHover }}
+            >
+              <Text style={iconNoneTextStyle(selectedIcon() === null)}>
+                {t("taskSettingsIconNone")}
+              </Text>
+            </View>
+            <Each of={TASK_ICONS} key={(option) => option.id}>
+              {(option) => {
+                const active = () => selectedIcon() === option().id;
+                return (
+                  <View
+                    testID={`task-settings-icon-${option().id}`}
+                    role="button"
+                    accessibilityLabel={option().id}
+                    accessibilityState={{ selected: active() }}
+                    onPress={() => setTaskIcon(option().id)}
+                    style={iconOptionStyle(active())}
+                    hoverStyle={{
+                      backgroundColor: active()
+                        ? palette().accentSoft
+                        : palette().cardHover,
+                    }}
+                  >
+                    <Image src={option().asset} style={iconOptionImageStyle()} />
+                  </View>
+                );
+              }}
+            </Each>
+          </View>
         </View>
 
         <View style={{ gap: 6 }}>
@@ -696,10 +765,35 @@ export default function TaskSettingsPanel() {
             thing the user edits, and the page itself scrolls when it is long. */}
         <View testID="edit-expected-preview" style={expectedPreviewStyle()}>
           <View style={expectedHeaderStyle()}>
-            <Text style={fieldLabelStyle()}>{t("createExpectedResult")}</Text>
-            <Text testID="edit-preview-schedule" style={expectedScheduleStyle()}>
-              {currentScheduleText()}
-            </Text>
+            <View style={expectedHeaderInfoStyle()}>
+              <Text style={fieldLabelStyle()}>{t("createExpectedResult")}</Text>
+              <Text testID="edit-preview-schedule" style={expectedScheduleStyle()}>
+                {currentScheduleText()}
+              </Text>
+            </View>
+            <Button
+              testID="edit-refresh-button"
+              accessibilityLabel={t("editRefreshPlan")}
+              busy={refreshing()}
+              disabled={refreshing() || saving() || whatInput().trim().length === 0}
+              onPress={() => {
+                void refreshPlan();
+              }}
+              style={refreshButtonStyle(whatDirty())}
+              hoverStyle={{
+                backgroundColor: whatDirty()
+                  ? `${palette().warnText}1F`
+                  : palette().cardHover,
+                borderColor: whatDirty()
+                  ? palette().warnText
+                  : palette().wellBorder,
+              }}
+              disabledStyle={{ opacity: 0.45 }}
+            >
+              <Text style={refreshButtonTextStyle(whatDirty())}>
+                {refreshing() ? busyLabel(t("editRefreshPlan")) : t("editRefreshPlan")}
+              </Text>
+            </Button>
           </View>
           <Text style={expectedBodyStyle()}>
             {(plan()?.expectedResult ?? "").trim().length > 0
@@ -722,69 +816,6 @@ export default function TaskSettingsPanel() {
             <Text style={noticeTextStyle()}>{notice() ?? ""}</Text>
           </View>
         </If>
-
-        <View testID="edit-footer" style={footerStyle()}>
-          <If when={formDirty()}>
-            <Button
-              testID="edit-discard"
-              accessibilityLabel={t("editDiscard")}
-              disabled={saving() || refreshing()}
-              onPress={discardChanges}
-              style={outlineButtonStyle()}
-              hoverStyle={{ backgroundColor: palette().cardHover }}
-              disabledStyle={{ opacity: 0.5 }}
-            >
-              <Text style={outlineButtonTextStyle()}>{t("editDiscard")}</Text>
-            </Button>
-          </If>
-
-          <View style={{ flex: 1 }} />
-
-          <View style={footerActionsStyle()}>
-            <Button
-              testID="edit-refresh-button"
-              accessibilityLabel={t("editRefreshPlan")}
-              busy={refreshing()}
-              disabled={refreshing() || saving() || whatInput().trim().length === 0}
-              onPress={() => {
-                void refreshPlan();
-              }}
-              style={warnOutlineButtonStyle()}
-              hoverStyle={{
-                backgroundColor: `${palette().warnText}1F`,
-                borderColor: palette().warnText,
-              }}
-              disabledStyle={{ opacity: 0.45 }}
-            >
-              <Text style={warnOutlineButtonTextStyle()}>
-                {refreshing() ? busyLabel(t("editRefreshPlan")) : t("editRefreshPlan")}
-              </Text>
-            </Button>
-
-            <Button
-              testID="edit-save"
-              accessibilityLabel={t("editSave")}
-              busy={saving()}
-              disabled={
-                saving() ||
-                refreshing() ||
-                title().trim().length === 0 ||
-                whatInput().trim().length === 0 ||
-                whatDirty()
-              }
-              onPress={() => {
-                void save();
-              }}
-              style={saveButtonStyle()}
-              hoverStyle={{ backgroundColor: palette().primaryButtonHover }}
-              disabledStyle={{ opacity: 0.55 }}
-            >
-              <Text style={saveButtonTextStyle()}>
-                {saving() ? t("editSaving") : t("editSave")}
-              </Text>
-            </Button>
-          </View>
-        </View>
       </SettingsSection>
 
       <SectionDivider />
@@ -1029,6 +1060,49 @@ export default function TaskSettingsPanel() {
           </Button>
         </View>
       </SettingsSection>
+        </View>
+      </Scroll>
+
+      <If when={formDirty() || saving()}>
+        <View testID="edit-footer" style={footerStyle()}>
+          <Text style={unsavedChangesStyle()}>{t("editUnsavedChanges")}</Text>
+          <View style={footerActionsStyle()}>
+            <Button
+              testID="edit-discard"
+              accessibilityLabel={t("editDiscard")}
+              disabled={saving() || refreshing()}
+              onPress={discardChanges}
+              style={outlineButtonStyle()}
+              hoverStyle={{ backgroundColor: palette().cardHover }}
+              disabledStyle={{ opacity: 0.5 }}
+            >
+              <Text style={outlineButtonTextStyle()}>{t("editDiscard")}</Text>
+            </Button>
+            <Button
+              testID="edit-save"
+              accessibilityLabel={t("editSave")}
+              busy={saving()}
+              disabled={
+                saving() ||
+                refreshing() ||
+                title().trim().length === 0 ||
+                whatInput().trim().length === 0 ||
+                whatDirty()
+              }
+              onPress={() => {
+                void save();
+              }}
+              style={saveButtonStyle()}
+              hoverStyle={{ backgroundColor: palette().primaryButtonHover }}
+              disabledStyle={{ opacity: 0.55 }}
+            >
+              <Text style={saveButtonTextStyle()}>
+                {saving() ? t("editSaving") : t("editSave")}
+              </Text>
+            </Button>
+          </View>
+        </View>
+      </If>
     </View>
   );
 }
@@ -1161,6 +1235,59 @@ function fieldLabelStyle(): TextStyle {
   };
 }
 
+function iconPickerStyle(): ViewStyle {
+  return {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+  };
+}
+
+function iconOptionStyle(active: boolean): ViewStyle {
+  return {
+    width: 32,
+    height: 32,
+    borderRadius: radii.control,
+    borderWidth: 1,
+    borderColor: active ? palette().accent : palette().wellBorder,
+    backgroundColor: active ? palette().accentSoft : palette().well,
+    alignItems: "center",
+    justifyContent: "center",
+  };
+}
+
+function iconOptionImageStyle(): ImageStyle {
+  return {
+    width: 18,
+    height: 18,
+    flexShrink: 0,
+  };
+}
+
+function iconNoneOptionStyle(active: boolean): ViewStyle {
+  return {
+    height: 32,
+    paddingHorizontal: 10,
+    borderRadius: radii.control,
+    borderWidth: 1,
+    borderColor: active ? palette().accent : palette().wellBorder,
+    backgroundColor: active ? palette().accentSoft : palette().well,
+    alignItems: "center",
+    justifyContent: "center",
+  };
+}
+
+function iconNoneTextStyle(active: boolean): TextStyle {
+  return {
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    fontWeight: active ? 600 : 500,
+    color: active ? palette().accentText : palette().textSecondary,
+    numberOfLines: 1,
+  };
+}
+
 function singleLineInputStyle(): InputStyle {
   return {
     height: 32,
@@ -1229,6 +1356,16 @@ function expectedHeaderStyle(): ViewStyle {
   };
 }
 
+function expectedHeaderInfoStyle(): ViewStyle {
+  return {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  };
+}
+
 function expectedScheduleStyle(): TextStyle {
   return {
     flex: 1,
@@ -1237,7 +1374,6 @@ function expectedScheduleStyle(): TextStyle {
     lineHeight: lineHeights.caption,
     color: palette().textTertiary,
     numberOfLines: 1,
-    textAlign: "right",
   };
 }
 
@@ -1287,10 +1423,25 @@ function noticeTextStyle(): TextStyle {
 
 function footerStyle(): ViewStyle {
   return {
+    flexShrink: 0,
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    gap: 12,
+    gap: 10,
+    paddingHorizontal: 22,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderTopColor: palette().divider,
+    backgroundColor: palette().card,
+  };
+}
+
+function unsavedChangesStyle(): TextStyle {
+  return {
+    flex: 1,
+    minWidth: 0,
+    fontSize: typography.caption,
+    lineHeight: lineHeights.caption,
+    color: palette().textSecondary,
   };
 }
 
@@ -1328,28 +1479,29 @@ function outlineButtonTextStyle(): TextStyle {
   };
 }
 
-/** Refreshing overwrites the expected result, so it reads as a warning action. */
-function warnOutlineButtonStyle(): ViewStyle {
+/** Refreshing overwrites the expected result, so it turns amber when the
+ *  document has unsaved changes; otherwise it stays a quiet outline. */
+function refreshButtonStyle(dirty: boolean): ViewStyle {
   return {
-    height: 32,
-    paddingHorizontal: 12,
+    height: 28,
+    paddingHorizontal: 10,
     paddingVertical: 0,
     borderRadius: radii.control,
     borderWidth: 1,
-    borderColor: `${palette().warnText}55`,
+    borderColor: dirty ? `${palette().warnText}55` : palette().border,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
-    backgroundColor: palette().warnSoft,
+    backgroundColor: dirty ? palette().warnSoft : "transparent",
   };
 }
 
-function warnOutlineButtonTextStyle(): TextStyle {
+function refreshButtonTextStyle(dirty: boolean): TextStyle {
   return {
     fontSize: typography.caption,
     lineHeight: lineHeights.caption,
-    fontWeight: 550,
-    color: palette().warnText,
+    fontWeight: dirty ? 550 : 500,
+    color: dirty ? palette().warnText : palette().textSecondary,
     numberOfLines: 1,
   };
 }

@@ -631,15 +631,16 @@ export default function TaskDetailView() {
         </View>
       </If>
 
-      {/* The reading area: only the result scrolls, and it starts 12 points
-          under the hairline (or under the history stepper on the runs tab). */}
-      <Scroll
-        testID="detail-scroll"
-        style={{ flex: 1 }}
-        contentStyle={{ paddingHorizontal: 22, paddingTop: 12, paddingBottom: 28 }}
-        scrollbar={false}
-      >
-        <If when={detailTab() === "runs"}>
+      {/* The reading area: on the runs tab only the result scrolls, starting 12
+          points under the hairline; the settings tab owns its own scroll and
+          sticky action bar, so it sits directly under the top bar. */}
+      <If when={detailTab() === "runs"}>
+        <Scroll
+          testID="detail-scroll"
+          style={{ flex: 1 }}
+          contentStyle={{ paddingHorizontal: 22, paddingTop: 12, paddingBottom: 28 }}
+          scrollbar={false}
+        >
           <ResultCard
             loading={loading()}
             detailLoading={detailLoading()}
@@ -647,11 +648,11 @@ export default function TaskDetailView() {
             detail={detail()}
             totalPlannedSteps={plannedStepCount()}
           />
-        </If>
-        <If when={detailTab() === "settings"}>
-          <TaskSettingsPanel />
-        </If>
-      </Scroll>
+        </Scroll>
+      </If>
+      <If when={detailTab() === "settings"}>
+        <TaskSettingsPanel />
+      </If>
     </View>
   );
 }

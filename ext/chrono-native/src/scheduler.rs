@@ -261,6 +261,7 @@ mod tests {
             task_prompt: "获取深圳、杭州两地当日最新油价".to_owned(),
             output_mode: "table".to_owned(),
             icon_type: "amber".to_owned(),
+            icon: None,
             summary_human: "获取两地油价并按标号整理".to_owned(),
             expected_result: "一张按城市与油品标号对比的价格表".to_owned(),
             steps: Vec::new(),

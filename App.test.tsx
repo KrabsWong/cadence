@@ -34,6 +34,7 @@ function sampleTask(overrides: Record<string, unknown> = {}): Record<string, unk
     scheduleHumanEn: "Daily at 10:00",
     outputMode: "table",
     iconType: "amber",
+    icon: null,
     enabled: true,
     webhookEnabled: false,
     webhookToken: "token-oil",
@@ -313,6 +314,7 @@ function launch(
     expectedResult: "① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间",
     outputMode: "table",
     iconType: "amber",
+    icon: null,
     ...(options.draft ?? {}),
   };
 
@@ -544,6 +546,7 @@ function launch(
             scheduleHumanEn: current.scheduleHumanEn,
             outputMode: current.outputMode,
             iconType: current.iconType,
+            icon: current.icon ?? null,
             enabled: true,
             webhookEnabled: false,
             webhookToken: "token-1",
@@ -576,6 +579,7 @@ function launch(
               scheduleHumanEn: current.scheduleHumanEn,
               outputMode: current.outputMode,
               iconType: current.iconType,
+              icon: current.icon ?? null,
               steps: current.steps ?? [],
               updatedAt: 1765000000001,
             };
@@ -936,6 +940,103 @@ test("shows each routine with the schedule in words", async () => {
   // The internal rule is never shown, only the human sentence.
   expect(texts).not.toContain("0 10 * * *");
   expect(texts.join(" ")).not.toContain("* *");
+});
+
+test("shows a chosen task icon before the title and plain text when unset", async () => {
+  const withIcon = await launch(true, [sampleTask({ icon: "rocket" })]);
+  await withIcon.wait(100);
+
+  expect(withIcon.shows("id:task-card-icon")).toBe(true);
+  const cardIcon = withIcon.layout("id:task-card-icon");
+  const cardTitle = withIcon.layout("text:深圳与杭州每日油价查询");
+  if (cardIcon === null || cardTitle === null) {
+    throw new Error("the task card icon did not lay out");
+  }
+  expect(cardIcon.width).toBe(16);
+  expect(cardIcon.height).toBe(16);
+  expect(cardIcon.x + cardIcon.width).toBeLessThan(cardTitle.x);
+  expect(
+    Math.abs(cardIcon.y + cardIcon.height / 2 - (cardTitle.y + cardTitle.height / 2)),
+  ).toBeLessThanOrEqual(1);
+
+  await withIcon.press("id:task-card-task-oil");
+  await withIcon.waitFor("id:task-detail");
+  expect(withIcon.shows("id:detail-title-icon")).toBe(true);
+  const detailIcon = withIcon.layout("id:detail-title-icon");
+  const detailTitle = withIcon.layout("id:detail-title");
+  if (detailIcon === null || detailTitle === null) {
+    throw new Error("the detail title icon did not lay out");
+  }
+  expect(detailIcon.width).toBe(18);
+  expect(detailIcon.height).toBe(18);
+  expect(detailIcon.x + detailIcon.width).toBeLessThan(detailTitle.x);
+  expect(
+    Math.abs(detailIcon.y + detailIcon.height / 2 - (detailTitle.y + detailTitle.height / 2)),
+  ).toBeLessThanOrEqual(1);
+
+  // Null, empty, and unknown values all fall back to plain text with no gap
+  // or placeholder icon.
+  for (const icon of [null, "", "not_a_real_icon"]) {
+    const plain = await launch(true, [sampleTask({ icon })]);
+    await plain.wait(100);
+    expect(plain.shows("id:task-card-icon")).toBe(false);
+    await plain.press("id:task-card-task-oil");
+    await plain.waitFor("id:task-detail");
+    expect(plain.shows("id:detail-title-icon")).toBe(false);
+  }
+});
+
+test("picks, discards, saves, and clears a task icon in settings", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+
+  // The picker starts on None with every icon option available.
+  expect(app.shows("id:task-settings-icon-picker")).toBe(true);
+  expect(app.accessibility("id:task-settings-icon-none")?.selected).toBe(true);
+  expect(app.shows("id:task-settings-icon-rocket")).toBe(true);
+  expect(app.shows("id:task-settings-icon-sun_behind_cloud")).toBe(true);
+  expect(app.layout("id:task-settings-icon-rocket")?.width).toBe(32);
+  expect(app.layout("id:task-settings-icon-rocket")?.height).toBe(32);
+  expect(app.texts()).toContain("图标");
+  expect(app.texts()).toContain("无");
+
+  // Picking an icon marks the form dirty; discard returns to the stored None.
+  await app.press("id:task-settings-icon-rocket");
+  expect(app.accessibility("id:task-settings-icon-rocket")?.selected).toBe(true);
+  expect(app.accessibility("id:task-settings-icon-none")?.selected).toBe(false);
+  expect(app.shows("id:edit-discard")).toBe(true);
+  expect(app.enabled("id:edit-save")).toBe(true);
+
+  await app.press("id:edit-discard");
+  expect(app.accessibility("id:task-settings-icon-none")?.selected).toBe(true);
+  expect(app.shows("id:edit-discard")).toBe(false);
+
+  // Choosing and saving shows the icon in the detail header and on the card.
+  await app.press("id:task-settings-icon-rocket");
+  await app.press("id:edit-save");
+  await app.waitUntil(() => app.texts().includes("已更新「深圳与杭州每日油价查询」"));
+  expect(app.shows("id:detail-title-icon")).toBe(true);
+  expect(app.shows("id:task-card-icon")).toBe(false);
+
+  await app.press("id:detail-back");
+  await app.waitFor("id:task-list");
+  expect(app.shows("id:task-card-icon")).toBe(true);
+
+  // Saving None clears the stored icon again.
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  expect(app.accessibility("id:task-settings-icon-rocket")?.selected).toBe(true);
+  await app.press("id:task-settings-icon-none");
+  await app.press("id:edit-save");
+  await app.waitUntil(() => !app.shows("id:detail-title-icon"));
+  expect(app.accessibility("id:task-settings-icon-none")?.selected).toBe(true);
 });
 
 test("keeps identity and more on top, with next run and latest pill symmetric below", async () => {
@@ -2687,7 +2788,7 @@ test("the global quick-link switch turns the settings tab's link off", async () 
   expect(app.shows("id:detail-reset-link")).toBe(false);
 });
 
-test("the inline settings actions share one row and discard appears only when dirty", async () => {
+test("the inline settings actions keep refresh on the preview and save actions in a sticky footer", async () => {
   const plan = holdPlan();
   const app = await launch(true, [sampleTask()], [sampleRun()], { holdIntent: plan });
   await app.wait(100);
@@ -2697,26 +2798,45 @@ test("the inline settings actions share one row and discard appears only when di
   await app.press("id:detail-tab-settings");
   await app.waitFor("id:task-settings-panel");
 
-  // Refresh and Save sit on one bottom row at one height; Discard stays
-  // hidden while the stored routine and the form agree.
-  const refresh = app.layout("id:edit-refresh-button");
-  const save = app.layout("id:edit-save");
-  const footer = app.layout("id:edit-footer");
-  if (refresh === null || save === null || footer === null) {
-    throw new Error("the settings form actions did not lay out");
-  }
-  expect(refresh.height).toBe(32);
-  expect(save.height).toBe(32);
-  expect(save.y).toBe(refresh.y);
-  expect(save.x).toBeGreaterThan(refresh.x);
-  expect(refresh.y).toBeGreaterThanOrEqual(footer.y);
+  // While clean, the sticky action bar stays hidden and Refresh sits inside
+  // the expected-result preview header.
+  expect(app.shows("id:edit-footer")).toBe(false);
+  expect(app.shows("id:edit-save")).toBe(false);
   expect(app.shows("id:edit-discard")).toBe(false);
+  const preview = app.layout("id:edit-expected-preview");
+  const refresh = app.layout("id:edit-refresh-button");
+  if (preview === null || refresh === null) {
+    throw new Error("the expected-result preview actions did not lay out");
+  }
+  expect(refresh.height).toBe(28);
+  expect(refresh.x).toBeGreaterThanOrEqual(preview.x);
+  expect(refresh.x + refresh.width).toBeLessThanOrEqual(preview.x + preview.width);
+  expect(refresh.y).toBeGreaterThanOrEqual(preview.y);
+  expect(refresh.y + refresh.height).toBeLessThanOrEqual(preview.y + preview.height);
 
-  // An empty document refuses both the plan request and the save.
+  // An empty document marks the form dirty: the sticky bar appears with
+  // Discard and Save, below the scroll, and refuses both actions.
   await app.clear("id:edit-what-input");
+  expect(app.shows("id:edit-footer")).toBe(true);
+  expect(app.shows("id:edit-save")).toBe(true);
+  expect(app.shows("id:edit-discard")).toBe(true);
+  expect(app.texts()).toContain("有未保存的修改");
   expect(app.enabled("id:edit-refresh-button")).toBe(false);
   expect(app.enabled("id:edit-save")).toBe(false);
-  expect(app.shows("id:edit-discard")).toBe(true);
+  const scroll = app.layout("id:detail-scroll");
+  const footer = app.layout("id:edit-footer");
+  const save = app.layout("id:edit-save");
+  const discard = app.layout("id:edit-discard");
+  if (scroll === null || footer === null || save === null || discard === null) {
+    throw new Error("the settings sticky footer did not lay out");
+  }
+  expect(save.height).toBe(32);
+  expect(discard.height).toBe(32);
+  expect(save.x).toBeGreaterThan(discard.x);
+  expect(footer.y).toBeGreaterThanOrEqual(scroll.y + scroll.height - 1);
+  expect(footer.y + footer.height).toBeLessThanOrEqual(741);
+  expect(save.y).toBeGreaterThanOrEqual(footer.y);
+  expect(save.y + save.height).toBeLessThanOrEqual(footer.y + footer.height);
 
   // A running refresh keeps Save unavailable until the plan comes back.
   await app.type("id:edit-what-input", "只整理深圳当天的 95 号汽油价格");
@@ -2727,6 +2847,14 @@ test("the inline settings actions share one row and discard appears only when di
   plan.release();
   await app.wait(100);
   await app.waitUntil(() => app.enabled("id:edit-save"));
+  expect(app.shows("id:edit-footer")).toBe(true);
+
+  // Discarding hides the sticky bar again.
+  await app.press("id:edit-discard");
+  await app.waitUntil(() => !app.shows("id:edit-footer"));
+  expect(app.shows("id:edit-save")).toBe(false);
+  expect(app.shows("id:edit-discard")).toBe(false);
+  expect(app.shows("id:edit-refresh-button")).toBe(true);
 });
 
 test("edits the name and original document inline, then refreshes the plan", async () => {
@@ -2768,7 +2896,6 @@ test("edits the name and original document inline, then refreshes the plan", asy
 
   await app.press("id:edit-save");
   await app.waitUntil(() => app.texts().includes("已更新「每日油价速览」"));
-
   const texts = app.texts();
   expect(texts).toContain("已更新「每日油价速览」");
   expect(texts).toContain("每日油价速览");
@@ -2794,11 +2921,14 @@ test("editing the document requires a plan refresh before saving", async () => {
   await app.press("id:detail-tab-settings");
   await app.waitFor("id:task-settings-panel");
 
-  expect(app.enabled("id:edit-save")).toBe(true);
+  expect(app.shows("id:edit-footer")).toBe(false);
+  expect(app.shows("id:edit-save")).toBe(false);
+  expect(app.enabled("id:edit-refresh-button")).toBe(true);
   expect(app.shows("id:edit-sync-warning")).toBe(false);
 
   await app.clear("id:edit-what-input");
   await app.type("id:edit-what-input", "只整理深圳当天的 95 号汽油价格");
+  expect(app.shows("id:edit-footer")).toBe(true);
   expect(app.enabled("id:edit-save")).toBe(false);
   expect(app.shows("id:edit-sync-warning")).toBe(true);
   expect(app.texts()).toContain(
@@ -2821,6 +2951,8 @@ test("editing the document requires a plan refresh before saving", async () => {
   );
   expect(app.shows("id:edit-sync-warning")).toBe(false);
   expect(app.shows("id:edit-discard")).toBe(false);
+  expect(app.shows("id:edit-footer")).toBe(false);
+  expect(app.shows("id:edit-save")).toBe(false);
 });
 
 test("the edit form saves name and trigger-time edits without refreshing the plan", async () => {
@@ -2845,6 +2977,8 @@ test("the edit form saves name and trigger-time edits without refreshing the pla
   await app.press("id:edit-save");
   await app.waitUntil(() => app.texts().includes("已更新「每日油价速览」"));
   await app.waitUntil(() => app.texts().includes("工作日 10:00"));
+  await app.waitUntil(() => !app.shows("id:edit-footer"));
+  expect(app.shows("id:edit-save")).toBe(false);
 });
 
 test("the settings tab lays a long expected result out in the page scroll", async () => {

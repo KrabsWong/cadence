@@ -15,11 +15,12 @@
  * each binding follows the store on its own.
  */
 
-import { Text, View } from "nsh";
-import type { TextStyle, ViewStyle } from "nsh";
+import { Image, Text, View } from "nsh";
+import type { ImageStyle, TextStyle, ViewStyle } from "nsh";
 import { Button, Tab, Tabs } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { TaskItem } from "../api/chrono";
+import { resolveTaskIcon } from "../taskIcons";
 import {
   askRunTask,
   closeTaskDetail,
@@ -94,13 +95,22 @@ export default function DetailTopBar() {
           <Text style={backButtonTextStyle()}>‹</Text>
         </View>
 
-        <Text
-          testID="detail-title"
-          style={detailTitleStyle()}
-          tooltip={<TitleTooltip text={currentTitle} minUnits={16} />}
-        >
-          {currentTitle()}
-        </Text>
+        <View style={detailTitleGroupStyle()}>
+          <If when={resolveTaskIcon(currentTask()?.icon) !== null}>
+            <Image
+              testID="detail-title-icon"
+              src={resolveTaskIcon(currentTask()?.icon)!}
+              style={detailTitleIconStyle()}
+            />
+          </If>
+          <Text
+            testID="detail-title"
+            style={detailTitleStyle()}
+            tooltip={<TitleTooltip text={currentTitle} minUnits={16} />}
+          >
+            {currentTitle()}
+          </Text>
+        </View>
 
         {/* A paused routine says so once, quietly, right before its time. */}
         <If when={!isEnabled()}>
@@ -270,8 +280,27 @@ function backButtonTextStyle(): TextStyle {
   };
 }
 
-/** The title takes every point between the back control and the time, and
- *  stays on one line, so the top of the page reads as its name. */
+/** The title group takes every point between the back control and the time,
+ *  keeping an optional colorful icon just ahead of the text. */
+function detailTitleGroupStyle(): ViewStyle {
+  return {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  };
+}
+
+function detailTitleIconStyle(): ImageStyle {
+  return {
+    width: 18,
+    height: 18,
+    flexShrink: 0,
+  };
+}
+
+/** The title stays on one line, so the top of the page reads as its name. */
 function detailTitleStyle(): TextStyle {
   return {
     flex: 1,
