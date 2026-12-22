@@ -2,11 +2,12 @@
  * One routine's page: its latest result and the quiet way through its history.
  *
  * The page fills the canvas and splits itself in three: the fixed top bar
- * (`DetailTopBar`) with the title, the history stepper and the quick actions,
- * then a full-width hairline, then the reading Scroll. Only that last part
- * moves, so the title, history and actions stay put at the bottom of a long
- * report. The history is one quiet card on the toolbar's line — a dot, the
- * run's time, its position and a chevron that turns as the list opens; it
+ * (`DetailTopBar`) with the title, the two-level tabs and the quick action,
+ * then a full-width hairline, then the reading Scroll. On the runs tab the
+ * history stepper sits just below the hairline, above the scrolling result,
+ * left-aligned with the content; the settings tab skips the stepper and owns
+ * the whole area below the hairline. The history is one quiet card — a dot,
+ * the run's time, its position and a chevron that turns as the list opens; it
  * opens an official Popover with a vertical, scrollable list that scales to
  * hundreds of runs. The result area is a single card surface that renders the
  * three shapes the core stores (table, report, Markdown), and turns a running,
@@ -36,6 +37,7 @@ import type { TaskRunDetail, TaskRunSummary } from "../api/chrono";
 import {
   detailKeepRefreshTick,
   detailRefreshTick,
+  detailTab,
   palette,
   refreshTasks,
   requestDetailRefresh,
@@ -49,6 +51,7 @@ import { lineHeights, radii, typography } from "../theme/tokens";
 import DetailTopBar from "./DetailTopBar";
 import { historyChevronStrokeStyle, historyChevronStyle } from "./historyChevron";
 import { createPageEnterMotion } from "./pageMotion";
+import TaskSettingsPanel from "./TaskSettingsPanel";
 
 /* ------------------------------------------------------------------ */
 /* Shapes read from the stored result                                  */
@@ -598,10 +601,20 @@ export default function TaskDetailView() {
 
   return (
     <View testID="task-detail" style={{ flex: 1, ...enterMotion.style }}>
-      {/* The fixed top bar: title, history stepper and quick actions. It is
+      {/* The fixed top bar: title, two-level tabs and quick action. It is
           the page's own first row, never inside the reading Scroll. */}
-      <DetailTopBar
-        history={
+      <DetailTopBar />
+
+      {/* The scroll edge between the fixed bar and the result, full width. */}
+      <View
+        testID="detail-divider"
+        style={{ height: 1, flexShrink: 0, backgroundColor: palette().divider }}
+      />
+
+      {/* On the runs tab the history stepper opens the reading area, aligned
+          with the content's left edge and sitting above the result. */}
+      <If when={detailTab() === "runs"}>
+        <View testID="detail-history-area" style={historyAreaStyle()}>
           <HistoryBar
             runs={runs()}
             total={total()}
@@ -615,30 +628,29 @@ export default function TaskDetailView() {
             onFilter={(next) => filter.set(next)}
             onOpenChange={(open) => historyOpen.set(open)}
           />
-        }
-      />
-
-      {/* The scroll edge between the fixed bar and the result, full width. */}
-      <View
-        testID="detail-divider"
-        style={{ height: 1, flexShrink: 0, backgroundColor: palette().divider }}
-      />
+        </View>
+      </If>
 
       {/* The reading area: only the result scrolls, and it starts 12 points
-          under the hairline. */}
+          under the hairline (or under the history stepper on the runs tab). */}
       <Scroll
         testID="detail-scroll"
         style={{ flex: 1 }}
         contentStyle={{ paddingHorizontal: 22, paddingTop: 12, paddingBottom: 28 }}
         scrollbar={false}
       >
-        <ResultCard
-          loading={loading()}
-          detailLoading={detailLoading()}
-          runCount={runs().length}
-          detail={detail()}
-          totalPlannedSteps={plannedStepCount()}
-        />
+        <If when={detailTab() === "runs"}>
+          <ResultCard
+            loading={loading()}
+            detailLoading={detailLoading()}
+            runCount={runs().length}
+            detail={detail()}
+            totalPlannedSteps={plannedStepCount()}
+          />
+        </If>
+        <If when={detailTab() === "settings"}>
+          <TaskSettingsPanel />
+        </If>
       </Scroll>
     </View>
   );
@@ -1328,10 +1340,23 @@ function Note(props: { text: string }) {
 /* Styles                                                              */
 /* ------------------------------------------------------------------ */
 
+/** The history stepper sits below the hairline, aligned to the content edge. */
+function historyAreaStyle(): ViewStyle {
+  return {
+    flexShrink: 0,
+    paddingHorizontal: 22,
+    paddingTop: 12,
+  };
+}
+
 /** The bar itself is only a row: no surface, no rule. The handle inside it
- *  carries the quiet card that makes the control legible. */
+ *  carries the quiet card that makes the control legible. It hugs its own
+ *  content on the left so the popover opens from the content's left edge. */
 function historyBarStyle(): ViewStyle {
   return {
+    alignSelf: "flex-start",
+    minWidth: 180,
+    maxWidth: 260,
     height: 28,
     flexDirection: "row",
     alignItems: "center",

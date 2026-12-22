@@ -1,7 +1,7 @@
 /**
  * The centered add/edit dialog for one completion-notification channel.
  *
- * Like EditTaskDialog and AboutDialog it is mounted at the canvas root and
+ * Like the run and delete dialogs it is mounted at the canvas root and
  * centers one `overlay` card with a hairline and a shadow. Provider-specific
  * fields swap in place below a segmented type picker, and when editing an
  * existing channel the saved secret is fetched into a masked input so it can

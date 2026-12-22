@@ -45,7 +45,6 @@ import { checkForUpdatesQuietly } from "./src/updater";
 import { lineHeights, radii, typography } from "./src/theme/tokens";
 import AboutDialog from "./src/views/AboutDialog";
 import CreateTaskView from "./src/views/CreateTaskView";
-import EditTaskDialog from "./src/views/EditTaskDialog";
 import NotificationChannelDialog from "./src/views/NotificationChannelDialog";
 import PreflightView from "./src/views/PreflightView";
 import SettingsView from "./src/views/SettingsView";
@@ -298,7 +297,6 @@ function MainCanvas() {
       </If>
       <DeleteTaskDialog />
       <RunTaskDialog />
-      <EditTaskDialog />
       <NotificationChannelDialog />
       <AboutDialog />
       <UpdateBanner />

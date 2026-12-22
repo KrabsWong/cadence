@@ -867,6 +867,7 @@ test("shows each routine with the schedule in words", async () => {
   // The overflow menu keeps its actions tucked away until it opens.
   expect(app.shows("id:task-run-task-oil")).toBe(false);
   expect(app.shows("id:task-switch-task-oil")).toBe(false);
+  expect(app.shows("id:task-settings-task-oil")).toBe(false);
   expect(app.shows("id:task-notify-task-oil")).toBe(false);
 
   // The bottom band is one inline row: the schedule, its '/' separator, next
@@ -911,18 +912,21 @@ test("shows each routine with the schedule in words", async () => {
   expect(latestPill.width).toBeGreaterThan(0);
 
   // Opening the single overflow menu reveals the manual run, the enable
-  // switch and the inline notification channels together.
+  // switch and the link into the task's own settings tab — never the
+  // notification channels, which live in the detail settings tab now.
   await app.press("id:task-more-task-oil");
   await app.waitFor("id:task-more-menu-task-oil");
-  await app.waitFor("id:task-notification-popover-task-oil");
-  await app.waitFor("id:task-notification-empty-task-oil");
   expect(app.shows("id:task-run-task-oil")).toBe(true);
   expect(app.shows("id:task-switch-task-oil")).toBe(true);
+  expect(app.shows("id:task-settings-task-oil")).toBe(true);
+  expect(app.shows("id:task-notification-popover-task-oil")).toBe(false);
+  expect(app.shows("id:task-notification-row-task-oil-channel-webhook")).toBe(false);
   expect(texts).toContain("下次执行");
   expect(app.texts()).toContain("▷");
   expect(app.texts()).toContain("立即运行");
   expect(app.texts()).toContain("自动执行");
-  expect(app.texts()).toContain("完成后通知");
+  expect(app.texts()).toContain("设置");
+  expect(app.texts()).not.toContain("完成后通知");
 
   // A live routine's manual run is a compact primary button at full
   // strength, its glyph using the primary button text tone.
@@ -978,6 +982,7 @@ test("keeps identity and more on top, with next run and latest pill symmetric be
   expect(more.y + more.height).toBeLessThanOrEqual(nextStat.y);
   expect(app.shows("id:task-run-task-oil")).toBe(false);
   expect(app.shows("id:task-switch-task-oil")).toBe(false);
+  expect(app.shows("id:task-settings-task-oil")).toBe(false);
   expect(app.shows("id:task-notify-task-oil")).toBe(false);
 
   // The bottom band is one crisp row: schedule, '/', next run on the left,
@@ -1002,18 +1007,21 @@ test("keeps identity and more on top, with next run and latest pill symmetric be
     latestStat.x + latestStat.width + 1,
   );
 
-  // One popover gathers Run now, the enable/pause switch and the inline
-  // notification channels together, with no nested popover.
+  // One popover gathers Run now, the enable/pause switch and the link into
+  // the task's settings tab — no notification channel switches live here.
   await app.press("id:task-more-task-oil");
   await app.waitFor("id:task-more-menu-task-oil");
-  await app.waitFor("id:task-notification-popover-task-oil");
   expect(app.shows("id:task-run-task-oil")).toBe(true);
   expect(app.shows("id:task-switch-task-oil")).toBe(true);
-  expect(app.shows("id:task-notification-row-task-oil-channel-webhook")).toBe(true);
-  expect(app.shows("id:task-notification-row-task-oil-channel-bot")).toBe(true);
+  expect(app.shows("id:task-settings-task-oil")).toBe(true);
+  expect(app.shows("id:task-notification-popover-task-oil")).toBe(false);
+  expect(app.shows("id:task-notification-row-task-oil-channel-webhook")).toBe(false);
   expect(app.texts()).toContain("立即运行");
   expect(app.texts()).toContain("自动执行");
-  expect(app.texts()).toContain("完成后通知");
+  expect(app.texts()).toContain("设置");
+  expect(app.texts()).not.toContain("完成后通知");
+  expect(app.texts()).not.toContain("团队提醒");
+  expect(app.texts()).not.toContain("机器人通知");
   expect(app.texts()).not.toContain("选择要接收结果的渠道");
   expect(app.shows("id:task-notify-task-oil")).toBe(false);
 });
@@ -1412,7 +1420,7 @@ test("a running routine disables the manual run inside its overflow menu", async
 
   await app.press("id:task-more-task-running");
   await app.waitFor("id:task-more-menu-task-running");
-  await app.waitFor("id:task-notification-popover-task-running");
+  await app.waitFor("id:task-settings-task-running");
 
   // The manual run cannot fire again while the routine is already going:
   // it reads as disabled, shows the spinner and running word, and stays dim.
@@ -1792,7 +1800,7 @@ test("the detail, Settings and the board all fade in without a hitch", async () 
   expect(app.shows("id:task-list")).toBe(true);
 });
 
-test("keeps the title on the first line and the history in the fixed toolbar", async () => {
+test("keeps the title on the first line and the history below the divider", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
@@ -1804,12 +1812,18 @@ test("keeps the title on the first line and the history in the fixed toolbar", a
   const schedule = app.layout("id:detail-schedule");
   const history = app.layout("id:history-bar");
   const run = app.layout("id:detail-run-now");
+  const runsTab = app.layout("id:detail-tab-runs");
+  const settingsTab = app.layout("id:detail-tab-settings");
+  const divider = app.layout("id:detail-divider");
   if (
     back === null ||
     title === null ||
     schedule === null ||
     history === null ||
-    run === null
+    run === null ||
+    runsTab === null ||
+    settingsTab === null ||
+    divider === null
   ) {
     throw new Error("the detail header did not lay out");
   }
@@ -1819,15 +1833,29 @@ test("keeps the title on the first line and the history in the fixed toolbar", a
   expect(title.x).toBeGreaterThan(back.x);
   expect(schedule.x).toBeGreaterThan(title.x);
   expect(Math.abs(schedule.y - title.y)).toBeLessThanOrEqual(4);
-  expect(schedule.y).toBeLessThan(history.y);
 
-  // Row two is the fixed toolbar: the history and the two quiet actions share
-  // one 28-point line, below the title. Pause/resume lives in the sheet now.
-  expect(history.y).toBeGreaterThan(title.y + title.height);
-  expect(Math.abs(history.y - run.y)).toBeLessThanOrEqual(2);
+  // Row two is the fixed toolbar: the two-level tabs on the left and the
+  // quiet run action on the right share one compact line below the title.
+  const runCenter = run.y + run.height / 2;
+  expect(runsTab.y).toBeGreaterThan(title.y + title.height);
+  expect(Math.abs(runsTab.y + runsTab.height / 2 - runCenter)).toBeLessThanOrEqual(2);
+  expect(Math.abs(settingsTab.y + settingsTab.height / 2 - runCenter)).toBeLessThanOrEqual(2);
+  expect(app.shows("id:detail-history-slot")).toBe(false);
   expect(app.shows("id:detail-toggle")).toBe(false);
   expect(app.shows("id:detail-run-now")).toBe(true);
-  expect(app.shows("id:detail-more")).toBe(true);
+  expect(app.shows("id:detail-more")).toBe(false);
+  expect(app.shows("id:detail-tab-runs")).toBe(true);
+  expect(app.shows("id:detail-tab-settings")).toBe(true);
+  expect(app.accessibility("id:detail-tab-runs")?.selected).toBe(true);
+  expect(app.accessibility("id:detail-tab-settings")?.selected).toBe(false);
+  expect(app.shows("id:task-settings-panel")).toBe(false);
+
+  // The history stepper moved into the content area: below the divider and
+  // the tabs row, aligned with the page's content edge, never in the toolbar.
+  expect(history.y).toBeGreaterThanOrEqual(divider.y + divider.height);
+  expect(history.y).toBeGreaterThan(runsTab.y + runsTab.height);
+  expect(history.x).toBeGreaterThanOrEqual(21);
+  expect(history.x).toBeLessThanOrEqual(23);
 
   // The history is one line on the canvas, not a framed capsule.
   expect(app.viewStyle("id:history-bar")?.backgroundColor).toBeUndefined();
@@ -2073,15 +2101,17 @@ test("keeps the detail toolbar compact and inside the window", async () => {
 
   const history = app.layout("id:history-bar");
   const run = app.layout("id:detail-run-now");
-  if (history === null || run === null) {
+  const divider = app.layout("id:detail-divider");
+  if (history === null || run === null || divider === null) {
     throw new Error("the detail toolbar did not lay out");
   }
 
-  // The compact `1/12` keeps the history line clear of the actions, and the
-  // last action stops inside the window's own padding.
-  expect(history.x + history.width).toBeLessThanOrEqual(run.x + 1);
+  // The last action stops inside the window's own padding, while the
+  // compact history stepper sits below the divider, clear of the toolbar row.
+  expect(history.y).toBeGreaterThanOrEqual(divider.y + divider.height);
+  expect(history.y).toBeGreaterThan(run.y + run.height);
+  expect(history.x + history.width).toBeLessThanOrEqual(528 - 22 + 1);
   expect(run.x + run.width).toBeLessThanOrEqual(528 - 22 + 1);
-  expect(Math.abs(history.y - run.y)).toBeLessThanOrEqual(2);
 
   // The popover still names the position in full words.
   await app.press("id:history-trigger");
@@ -2406,24 +2436,26 @@ test("runs a routine now and shows the fresh record", async () => {
   expect(app.shows("id:result-card")).toBe(true);
 });
 
-test("pauses and resumes a routine from the settings sheet", async () => {
+test("pauses and resumes a routine from the settings tab", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  // The header keeps only Run and Settings, and an enabled routine shows no
-  // paused badge.
+  // The header keeps only Run and the two-level tabs, and an enabled routine
+  // shows no paused badge.
   expect(app.shows("id:detail-toggle")).toBe(false);
+  expect(app.shows("id:detail-more")).toBe(false);
   expect(app.shows("id:detail-paused-badge")).toBe(false);
 
-  await app.press("id:detail-more");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
   await app.waitFor("id:detail-schedule-switch");
   expect(app.texts()).toContain("按计划自动执行");
   expect(app.texts()).toContain("关闭后仅保留手动运行");
 
   // Turning the switch off pauses the routine: the toast confirms it, the
-  // sheet says so beside the next runs, and the header gains its badge.
+  // settings tab says so beside the next runs, and the header gains its badge.
   await app.press("id:detail-schedule-switch");
   await app.waitUntil(() => app.texts().includes("已暂停「深圳与杭州每日油价查询」的自动执行"));
   expect(app.texts()).toContain("已暂停");
@@ -2444,8 +2476,8 @@ test("a paused routine sets its run and badge apart in the header", async () => 
   // The paused pill wears the soft amber, not the quiet segment grey.
   expect(app.viewStyle("id:detail-paused-badge")?.backgroundColor).toBe("#d9a55c24");
 
-  // Run dims and drops to the tertiary label so the solid Settings button
-  // beside it stays the loud one, yet it is still the way to run.
+  // Run dims and drops to the tertiary label so it stays quiet, yet it is
+  // still the way to run.
   const run = app.viewStyle("id:detail-run-now");
   if (run === null) throw new Error("the detail run control did not lay out");
   expect(run.opacity).toBeLessThan(1);
@@ -2458,7 +2490,7 @@ test("a paused routine sets its run and badge apart in the header", async () => 
   await app.waitUntil(() => !app.shows("id:run-confirm"));
 });
 
-test("the detail settings sheet restates the routine and its next runs", async () => {
+test("the settings tab restates the routine and its next runs", async () => {
   const first = new Date(2026, 0, 5, 9, 30).getTime();
   const second = new Date(2026, 0, 6, 9, 30).getTime();
   const third = new Date(2026, 0, 7, 9, 30).getTime();
@@ -2467,15 +2499,20 @@ test("the detail settings sheet restates the routine and its next runs", async (
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
   await app.waitFor("id:detail-webhook-switch");
-  expect(app.shows("id:detail-settings-sheet")).toBe(true);
+
+  expect(app.shows("id:task-settings-panel")).toBe(true);
+  expect(app.shows("id:detail-settings-sheet")).toBe(false);
 
   const texts = app.texts();
   expect(texts).toContain("它在做什么");
-  // The sheet restates both halves of the confirmed plan, never the internal
-  // instruction handed to OpenCode.
-  expect(texts).toContain("采集深圳、杭州两地当日最新的 92、95、98 号汽油价格，按油品标号逐行整理。");
+  // The settings tab restates both halves of the confirmed plan, never the
+  // internal instruction handed to OpenCode.
+  expect(app.value("id:edit-what-input")).toBe(
+    "采集深圳、杭州两地当日最新的 92、95、98 号汽油价格，按油品标号逐行整理。",
+  );
   expect(texts).toContain("预期产出");
   expect(texts).toContain("① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间");
   expect(texts).not.toContain("查询深圳与杭州当日油价并整理成表格");
@@ -2484,42 +2521,20 @@ test("the detail settings sheet restates the routine and its next runs", async (
   expect(texts).toContain("2026-01-06 09:30");
   expect(texts).toContain("2026-01-07 09:30");
 
-  // The sheet is capped: even this content keeps its footer and header
-  // inside the window.
-  const sheet = app.layout("id:detail-settings-sheet");
-  if (sheet === null) throw new Error("the settings sheet did not lay out");
-  expect(sheet.width).toBeLessThanOrEqual(340);
-  expect(sheet.height).toBeLessThanOrEqual(460);
-  expect(app.shows("id:detail-settings-close-bottom")).toBe(false);
+  // The settings panel fills the reading width inside the page rather than
+  // floating in a capped popover.
+  const panel = app.layout("id:task-settings-panel");
+  if (panel === null) throw new Error("the settings panel did not lay out");
+  expect(panel.x).toBeGreaterThanOrEqual(0);
+  expect(panel.x + panel.width).toBeLessThanOrEqual(528);
+  expect(app.shows("id:detail-settings-close")).toBe(false);
+  expect(app.shows("id:detail-edit")).toBe(false);
+  await app.scroll("id:detail-scroll", 900);
+  await app.waitFor("id:detail-delete");
   expect(app.shows("id:detail-delete")).toBe(true);
-  expect(app.shows("id:detail-edit")).toBe(true);
-
-  // `它在做什么` sits at the top of the scrolling middle, fully drawn:
-  // never clipped and never pushed off by the scroll position.
-  const whatItDoes = app.layout("text:它在做什么");
-  const middle = app.layout("id:detail-settings-scroll");
-  if (whatItDoes === null || middle === null) {
-    throw new Error("the sheet's first section did not lay out");
-  }
-  expect(whatItDoes.clipped).toBe(false);
-  expect(whatItDoes.y).toBeGreaterThanOrEqual(middle.y);
-  expect(whatItDoes.y + whatItDoes.height).toBeLessThanOrEqual(middle.y + middle.height);
-
-  // The expected result sits right below, inside the same scrolling middle,
-  // fully readable and never pushing the footer out of the sheet.
-  const expected = app.layout("text:① 一张两地油价对比表 ② 一句整体涨跌说明 ③ 数据更新时间");
-  if (expected === null) {
-    throw new Error("the sheet's expected result did not lay out");
-  }
-  expect(expected.clipped).toBe(false);
-  expect(expected.y).toBeGreaterThanOrEqual(middle.y);
-  expect(expected.y + expected.height).toBeLessThanOrEqual(middle.y + middle.height);
-
-  await app.press("id:detail-settings-close");
-  await app.waitUntil(() => !app.shows("id:detail-settings-sheet"));
 });
 
-test("the settings sheet never grows past the window with long words", async () => {
+test("the settings panel keeps long words inside the page scroll", async () => {
   const longInput = "把深圳、杭州、北京、上海的油价按标号整理成一张表，".repeat(60);
   const longPrompt = "note: 以下是内部执行指令，绝不该出现在界面上。".repeat(60);
   const app = await launch(
@@ -2538,42 +2553,42 @@ test("the settings sheet never grows past the window with long words", async () 
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-settings-scroll");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
 
-  // Both halves of the plan are in the sheet, and the internal prompt never
-  // surfaces. The capped sheet keeps its header and its footer on screen.
+  // Both halves of the plan are in the panel, and the internal prompt never
+  // surfaces. The panel stays inside the window and scrolls with the page.
   expect(app.texts().join(" ")).toContain("预期产出");
   expect(app.texts().join(" ")).not.toContain("note: 以下是内部执行指令");
-  const sheet = app.layout("id:detail-settings-sheet");
-  if (sheet === null) throw new Error("the settings sheet did not lay out");
-  expect(sheet.width).toBeLessThanOrEqual(340);
-  expect(sheet.height).toBeLessThanOrEqual(460);
-  expect(app.shows("id:detail-settings-close")).toBe(true);
-  expect(app.shows("id:detail-settings-close-bottom")).toBe(false);
-  expect(app.shows("id:detail-delete")).toBe(true);
+  const panel = app.layout("id:task-settings-panel");
+  if (panel === null) throw new Error("the settings panel did not lay out");
+  expect(panel.x).toBeGreaterThanOrEqual(0);
+  expect(panel.x + panel.width).toBeLessThanOrEqual(528);
+  expect(app.shows("id:detail-scroll")).toBe(true);
 
-  // Even with a wall of words, the sheet opens at its top and the first
-  // label is not clipped by the scrolling middle.
-  const whatItDoes = app.layout("text:它在做什么");
-  const middle = app.layout("id:detail-settings-scroll");
-  if (whatItDoes === null || middle === null) {
-    throw new Error("the sheet's first section did not lay out");
-  }
-  expect(whatItDoes.clipped).toBe(false);
-  expect(whatItDoes.y).toBeGreaterThanOrEqual(middle.y);
-  expect(whatItDoes.y + whatItDoes.height).toBeLessThanOrEqual(middle.y + middle.height);
+  // The page opens at its top: the first field label is fully visible, and
+  // the scroll moves the whole form upward inside the fixed viewport.
+  const nameLabel = app.layout("text:任务名称（可选）");
+  if (nameLabel === null) throw new Error("the first field label did not lay out");
+  expect(nameLabel.clipped).toBe(false);
+  const inputBefore = app.layout("id:edit-title-input");
+  if (inputBefore === null) throw new Error("the name input did not lay out");
+  await app.scroll("id:detail-scroll", 200);
+  await app.wait(20);
+  const inputAfter = app.layout("id:edit-title-input");
+  if (inputAfter === null) throw new Error("the name input disappeared while scrolling");
+  expect(inputAfter.y).toBeLessThan(inputBefore.y);
 });
 
-test("a paused routine says so in its settings sheet", async () => {
+test("a paused routine says so in its settings tab", async () => {
   const next = new Date(2026, 0, 5, 9, 30).getTime();
   const app = await launch(true, [sampleTask({ enabled: false, nextRuns: [next] })], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-webhook-switch");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:detail-settings-next-runs");
 
   const texts = app.texts();
   expect(texts).toContain("接下来 3 次触发");
@@ -2587,15 +2602,17 @@ test("turns the external quick link on and resets it", async () => {
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  await app.scroll("id:detail-scroll", 700);
   await app.waitFor("id:detail-webhook-switch");
 
-  // The sheet names the trigger once and keeps the description to one line.
-  const sheetTexts = app.texts();
-  expect(sheetTexts).toContain("快捷链接触发");
-  expect(sheetTexts).toContain("访问本地链接立即运行");
-  expect(sheetTexts).not.toContain("外部快捷触发");
-  expect(sheetTexts).not.toContain("通过快捷链接远程触发");
+  // The panel names the trigger once and keeps the description to one line.
+  const panelTexts = app.texts();
+  expect(panelTexts).toContain("快捷链接触发");
+  expect(panelTexts).toContain("访问本地链接立即运行");
+  expect(panelTexts).not.toContain("外部快捷触发");
+  expect(panelTexts).not.toContain("通过快捷链接远程触发");
   // A link that is off keeps the row quiet: no copy or reset affordance.
   expect(app.shows("id:detail-copy-link")).toBe(false);
   expect(app.shows("id:detail-reset-link")).toBe(false);
@@ -2624,28 +2641,26 @@ test("the delete action wears a solid danger surface", async () => {
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  await app.scroll("id:detail-scroll", 1600);
   await app.waitFor("id:detail-delete");
 
-  // Delete is a solid danger button with no hairline, and the same height as
-  // the Edit beside it.
+  // Delete is a solid danger button with no hairline, in its own danger
+  // section at the foot of the settings tab.
   expect(app.viewStyle("id:detail-delete")?.backgroundColor).toBe("#dc5049ff");
   const deleteButton = app.layout("id:detail-delete");
-  const editButton = app.layout("id:detail-edit");
-  if (deleteButton === null || editButton === null) {
-    throw new Error("the sheet's actions did not lay out");
+  if (deleteButton === null) {
+    throw new Error("the delete action did not lay out");
   }
   expect(deleteButton.height).toBe(30);
-  expect(deleteButton.height).toBe(editButton.height);
-  expect(deleteButton.y).toBe(editButton.y);
 
-  // The footer keeps only Delete and Edit; the bottom Close is gone because
-  // the header already carries the ✕.
-  expect(app.shows("id:detail-settings-close")).toBe(true);
-  expect(app.shows("id:detail-settings-close-bottom")).toBe(false);
+  // There is no second edit action or sheet close button in the panel.
+  expect(app.shows("id:detail-edit")).toBe(false);
+  expect(app.shows("id:detail-settings-close")).toBe(false);
 });
 
-test("the global quick-link switch turns the sheet's link off", async () => {
+test("the global quick-link switch turns the settings tab's link off", async () => {
   const app = await launch(
     true,
     [sampleTask({ webhookEnabled: true })],
@@ -2656,7 +2671,9 @@ test("the global quick-link switch turns the sheet's link off", async () => {
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  await app.scroll("id:detail-scroll", 700);
   await app.waitFor("id:detail-webhook-switch");
 
   // Even a routine whose own link was on reads as off and inert, and the hint
@@ -2670,39 +2687,36 @@ test("the global quick-link switch turns the sheet's link off", async () => {
   expect(app.shows("id:detail-reset-link")).toBe(false);
 });
 
-test("the edit dialog keeps three equally sized actions on one footer row", async () => {
+test("the inline settings actions share one row and discard appears only when dirty", async () => {
   const plan = holdPlan();
   const app = await launch(true, [sampleTask()], [sampleRun()], { holdIntent: plan });
   await app.wait(100);
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-edit");
-  await app.press("id:detail-edit");
-  await app.waitFor("id:edit-task-dialog");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
 
-  // The three actions sit on one bottom row at one height, as on New.
-  const cancel = app.layout("id:edit-cancel");
+  // Refresh and Save sit on one bottom row at one height; Discard stays
+  // hidden while the stored routine and the form agree.
   const refresh = app.layout("id:edit-refresh-button");
   const save = app.layout("id:edit-save");
   const footer = app.layout("id:edit-footer");
-  if (cancel === null || refresh === null || save === null || footer === null) {
-    throw new Error("the edit dialog's actions did not lay out");
+  if (refresh === null || save === null || footer === null) {
+    throw new Error("the settings form actions did not lay out");
   }
-  expect(cancel.height).toBe(32);
   expect(refresh.height).toBe(32);
   expect(save.height).toBe(32);
-  expect(refresh.y).toBe(cancel.y);
-  expect(save.y).toBe(cancel.y);
-  expect(cancel.y).toBeGreaterThanOrEqual(footer.y);
-  expect(refresh.x).toBeGreaterThan(cancel.x);
+  expect(save.y).toBe(refresh.y);
   expect(save.x).toBeGreaterThan(refresh.x);
+  expect(refresh.y).toBeGreaterThanOrEqual(footer.y);
+  expect(app.shows("id:edit-discard")).toBe(false);
 
   // An empty document refuses both the plan request and the save.
   await app.clear("id:edit-what-input");
   expect(app.enabled("id:edit-refresh-button")).toBe(false);
   expect(app.enabled("id:edit-save")).toBe(false);
+  expect(app.shows("id:edit-discard")).toBe(true);
 
   // A running refresh keeps Save unavailable until the plan comes back.
   await app.type("id:edit-what-input", "只整理深圳当天的 95 号汽油价格");
@@ -2715,20 +2729,18 @@ test("the edit dialog keeps three equally sized actions on one footer row", asyn
   await app.waitUntil(() => app.enabled("id:edit-save"));
 });
 
-test("edits the name and original document, then refreshes the plan", async () => {
+test("edits the name and original document inline, then refreshes the plan", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-edit");
-  await app.press("id:detail-edit");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
 
-  await app.waitFor("id:edit-task-dialog");
-  // The settings sheet tucks itself away and the dialog starts from the
-  // routine's own name, its original document and its polished plan.
-  expect(app.shows("id:detail-settings-sheet")).toBe(false);
+  // The settings tab opens directly on the routine's own name, its original
+  // document and its polished plan — no second dialog.
+  expect(app.shows("id:edit-task-dialog")).toBe(false);
   expect(app.value("id:edit-title-input")).toBe("深圳与杭州每日油价查询");
   expect(app.value("id:edit-what-input")).toBe(
     "采集深圳、杭州两地当日最新的 92、95、98 号汽油价格，按油品标号逐行整理。",
@@ -2755,17 +2767,21 @@ test("edits the name and original document, then refreshes the plan", async () =
   expect(app.value("id:edit-what-input")).toBe("只整理深圳当天的 95 号汽油价格");
 
   await app.press("id:edit-save");
-  await app.waitUntil(() => !app.shows("id:edit-task-dialog"));
+  await app.waitUntil(() => app.texts().includes("已更新「每日油价速览」"));
 
   const texts = app.texts();
   expect(texts).toContain("已更新「每日油价速览」");
   expect(texts).toContain("每日油价速览");
   expect(app.shows("id:task-detail")).toBe(true);
+  expect(app.shows("id:task-settings-panel")).toBe(true);
 
-  // The saved routine keeps the user's document and the refreshed plan.
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-settings-sheet");
-  expect(app.texts()).toContain("只整理深圳当天的 95 号汽油价格");
+  // The saved routine keeps the user's document and the refreshed plan, also
+  // after leaving and reopening the settings tab.
+  await app.press("id:detail-tab-runs");
+  await app.waitFor("id:result-card");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  expect(app.value("id:edit-what-input")).toBe("只整理深圳当天的 95 号汽油价格");
   expect(app.texts()).toContain("① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明");
 });
 
@@ -2775,10 +2791,8 @@ test("editing the document requires a plan refresh before saving", async () => {
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-edit");
-  await app.press("id:detail-edit");
-  await app.waitFor("id:edit-task-dialog");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
 
   expect(app.enabled("id:edit-save")).toBe(true);
   expect(app.shows("id:edit-sync-warning")).toBe(false);
@@ -2797,18 +2811,26 @@ test("editing the document requires a plan refresh before saving", async () => {
   );
   expect(app.shows("id:edit-sync-warning")).toBe(false);
   expect(app.enabled("id:edit-save")).toBe(true);
+
+  // Discarding the draft restores the stored document and removes the warning.
+  await app.press("id:edit-discard");
+  await app.waitUntil(
+    () =>
+      app.value("id:edit-what-input") ===
+      "采集深圳、杭州两地当日最新的 92、95、98 号汽油价格，按油品标号逐行整理。",
+  );
+  expect(app.shows("id:edit-sync-warning")).toBe(false);
+  expect(app.shows("id:edit-discard")).toBe(false);
 });
 
-test("the edit dialog saves name and trigger-time edits without refreshing the plan", async () => {
+test("the edit form saves name and trigger-time edits without refreshing the plan", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-edit");
-  await app.press("id:detail-edit");
-  await app.waitFor("id:edit-task-dialog");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
 
   await app.clear("id:edit-title-input");
   await app.type("id:edit-title-input", "每日油价速览");
@@ -2821,41 +2843,36 @@ test("the edit dialog saves name and trigger-time edits without refreshing the p
   expect(app.enabled("id:edit-save")).toBe(true);
 
   await app.press("id:edit-save");
-  await app.waitUntil(() => !app.shows("id:edit-task-dialog"));
-  expect(app.texts()).toContain("已更新「每日油价速览」");
-  expect(app.texts()).toContain("工作日 10:00");
+  await app.waitUntil(() => app.texts().includes("已更新「每日油价速览」"));
+  await app.waitUntil(() => app.texts().includes("工作日 10:00"));
 });
 
-test("the edit preview scrolls instead of growing the dialog", async () => {
+test("the settings tab lays a long expected result out in the page scroll", async () => {
   const longPlan = "① 一张两地油价对比表".repeat(40);
   const app = await launch(true, [sampleTask({ expectedResult: longPlan })], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-edit");
-  await app.press("id:detail-edit");
-  await app.waitFor("id:edit-task-dialog");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
 
   const preview = app.layout("id:edit-expected-preview");
   if (preview === null) throw new Error("the expected-result preview did not lay out");
-  // The long plan scrolls inside the card rather than stretching the dialog
-  // past the window.
-  expect(preview.height).toBeLessThanOrEqual(300);
+  // The long plan rests in the page flow and never pushes past the window.
+  expect(preview.width).toBeLessThanOrEqual(528);
   expect(app.shows("id:edit-expected-preview")).toBe(true);
+  expect(app.shows("id:detail-scroll")).toBe(true);
 });
 
-test("the edit dialog lets the trigger time be set by hand", async () => {
+test("the inline settings let the trigger time be set by hand", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-edit");
-  await app.press("id:detail-edit");
-  await app.waitFor("id:edit-task-dialog");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
 
   // Auto mode keeps the stored schedule.
   expect(app.texts()).toContain("每天 上午 10:00");
@@ -2878,21 +2895,19 @@ test("the edit dialog lets the trigger time be set by hand", async () => {
   await app.waitUntil(() => app.texts().includes("每周一、三 14:05"));
 
   await app.press("id:edit-save");
-  await app.waitUntil(() => !app.shows("id:edit-task-dialog"));
+  await app.waitUntil(() => app.texts().includes("已更新「深圳与杭州每日油价查询」"));
   await app.waitUntil(() => app.texts().includes("每周一、三 14:05"));
   expect(app.texts()).not.toContain("每天 上午 10:00");
 });
 
-test("refreshing the edit plan keeps a manually set trigger time", async () => {
+test("refreshing the inline plan keeps a manually set trigger time", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-edit");
-  await app.press("id:detail-edit");
-  await app.waitFor("id:edit-task-dialog");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
 
   await app.press("id:edit-schedule-mode-manual");
   await app.waitFor("id:edit-schedule-manual");
@@ -2914,7 +2929,7 @@ test("refreshing the edit plan keeps a manually set trigger time", async () => {
   expect(app.texts()).not.toContain("每天 下午 3:00");
 
   await app.press("id:edit-save");
-  await app.waitUntil(() => !app.shows("id:edit-task-dialog"));
+  await app.waitUntil(() => app.texts().includes("已更新「深圳与杭州每日油价查询」"));
   await app.waitUntil(() => app.texts().includes("工作日 15:05"));
   expect(app.texts()).not.toContain("每天 下午 3:00");
 });
@@ -2925,7 +2940,9 @@ test("deletes a routine after a confirmation", async () => {
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
 
-  await app.press("id:detail-more");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  await app.scroll("id:detail-scroll", 1600);
   await app.waitFor("id:detail-delete");
   await app.press("id:detail-delete");
   await app.waitFor("id:delete-confirm");
@@ -2938,6 +2955,83 @@ test("deletes a routine after a confirmation", async () => {
   expect(texts).toContain("已删除「深圳与杭州每日油价查询」");
   expect(texts).toContain("还没有安排任何任务");
   expect(app.shows("id:task-card-task-oil")).toBe(false);
+});
+
+test("the detail page switches between runs and settings in place", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()]);
+  await app.wait(100);
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  await app.waitUntil(() => app.texts().includes("1/1"));
+
+  // Runs is the default tab: the result card and history bar show, while the
+  // settings panel is absent. Run stays available on both tabs.
+  expect(app.accessibility("id:detail-tab-runs")?.selected).toBe(true);
+  expect(app.accessibility("id:detail-tab-settings")?.selected).toBe(false);
+  expect(app.shows("id:result-card")).toBe(true);
+  expect(app.shows("id:history-bar")).toBe(true);
+  expect(app.shows("id:task-settings-panel")).toBe(false);
+  expect(app.shows("id:detail-run-now")).toBe(true);
+
+  const tabsRow = app.layout("id:detail-tab-runs");
+  const run = app.layout("id:detail-run-now");
+  if (tabsRow === null || run === null) {
+    throw new Error("the detail toolbar did not lay out");
+  }
+  expect(Math.abs(tabsRow.y + tabsRow.height / 2 - (run.y + run.height / 2))).toBeLessThanOrEqual(2);
+
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  expect(app.accessibility("id:detail-tab-runs")?.selected).toBe(false);
+  expect(app.accessibility("id:detail-tab-settings")?.selected).toBe(true);
+  expect(app.shows("id:result-card")).toBe(false);
+  expect(app.shows("id:history-bar")).toBe(false);
+  expect(app.shows("id:detail-history-area")).toBe(false);
+  expect(app.shows("id:detail-run-now")).toBe(true);
+
+  await app.press("id:detail-tab-runs");
+  await app.waitFor("id:result-card");
+  expect(app.accessibility("id:detail-tab-runs")?.selected).toBe(true);
+  expect(app.shows("id:history-bar")).toBe(true);
+  expect(app.shows("id:task-settings-panel")).toBe(false);
+
+  // Leaving from the settings tab resets the next open back to Runs.
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  await app.press("id:detail-back");
+  await app.waitFor("id:task-list");
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  expect(app.accessibility("id:detail-tab-runs")?.selected).toBe(true);
+  expect(app.shows("id:result-card")).toBe(true);
+  expect(app.shows("id:task-settings-panel")).toBe(false);
+});
+
+test("the card overflow menu links to the detail settings tab without notification switches", async () => {
+  const app = await launch(true, [sampleTask()], [sampleRun()], {
+    channels: [sampleWebhookChannel(), sampleBotChannel()],
+  });
+  await app.wait(100);
+
+  await app.press("id:task-more-task-oil");
+  await app.waitFor("id:task-more-menu-task-oil");
+  expect(app.shows("id:task-run-task-oil")).toBe(true);
+  expect(app.shows("id:task-switch-task-oil")).toBe(true);
+  expect(app.shows("id:task-settings-task-oil")).toBe(true);
+  // Notification channels are no longer listed in the card menu.
+  expect(app.shows("id:task-notification-popover-task-oil")).toBe(false);
+  expect(app.shows("id:task-notification-row-task-oil-channel-webhook")).toBe(false);
+  expect(app.texts()).not.toContain("团队提醒");
+  expect(app.texts()).not.toContain("机器人通知");
+
+  await app.press("id:task-settings-task-oil");
+  await app.waitFor("id:task-detail");
+  expect(app.shows("id:task-more-menu-task-oil")).toBe(false);
+  expect(app.shows("id:task-settings-panel")).toBe(true);
+  expect(app.accessibility("id:detail-tab-settings")?.selected).toBe(true);
+  expect(app.accessibility("id:detail-tab-runs")?.selected).toBe(false);
+  expect(app.shows("id:history-bar")).toBe(false);
+  expect(app.shows("id:detail-run-now")).toBe(true);
 });
 
 test("blocks the sections until OpenCode is found", async () => {
@@ -3219,16 +3313,17 @@ test("creates a routine from the original document and a polished plan", async (
   expect(app.texts()).toContain("每日油价速览");
   expect(app.shows("id:create-view")).toBe(false);
 
-  // The routine's sheet keeps both documents apart: the user's own wording
-  // and the polished plan, never the assistant's restatement of the request.
+  // The detail settings tab keeps both documents apart: the user's own
+  // wording and the polished plan, never the assistant's restatement.
   await app.press("id:task-card-task-1");
   await app.waitFor("id:task-detail");
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-settings-sheet");
-  const sheet = app.texts();
-  expect(sheet).toContain("每天下午三点，只整理深圳 95 号汽油的价格");
-  expect(sheet).toContain("① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明");
-  expect(sheet).not.toContain("获取深圳、杭州两地当日最新油价，按标号逐行整理");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  const panelTexts = app.texts();
+  expect(app.value("id:edit-what-input")).toBe("每天下午三点，只整理深圳 95 号汽油的价格");
+  expect(panelTexts).toContain("① 仅含 95 号汽油的两地价格表 ② 一句涨跌说明");
+  expect(app.value("id:edit-title-input")).toBe("每日油价速览");
+  expect(panelTexts).not.toContain("获取深圳、杭州两地当日最新油价，按标号逐行整理");
 });
 
 test("an unfilled name is taken from the generated plan", async () => {
@@ -3582,18 +3677,14 @@ test("the create preview quietly lists auto-split steps only when there are at l
   expect(app.texts()).toContain("收集当日油价");
   expect(app.texts()).toContain("对比并整理成表");
 
-  // Confirming keeps the steps on the created routine and in the edit dialog.
+  // Confirming keeps the steps on the created routine and in the inline
+  // settings panel's plan preview.
   await app.press("id:confirm-create");
   await app.waitFor("id:task-list");
   await app.press("id:task-card-task-1");
   await app.waitFor("id:task-detail");
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-settings-sheet");
-  expect(app.shows("id:detail-plan-steps")).toBe(true);
-  expect(app.texts()).toContain("将分 2 步依次完成");
-
-  await app.press("id:detail-edit");
-  await app.waitFor("id:edit-task-dialog");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
   expect(app.shows("id:edit-plan-steps")).toBe(true);
   expect(app.texts()).toContain("将分 2 步依次完成");
 
@@ -3965,46 +4056,50 @@ test("creates, validates, edits and deletes a Discord Bot channel in Settings", 
   await app.waitUntil(() => app.shows("id:notification-empty"));
 });
 
-test("enables notification channels from the task card and tunes rules in the task sheet", async () => {
+test("binds notification channels directly from the detail settings tab and tunes their rules", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()], {
     channels: [sampleWebhookChannel(), sampleBotChannel()],
   });
   await app.wait(100);
 
-  // The task card's overflow menu carries the channel picker; switching a
-  // channel on binds it without closing the menu.
-  await app.press("id:task-more-task-oil");
-  await app.waitFor("id:task-more-menu-task-oil");
-  await app.waitFor("id:task-notification-popover-task-oil");
-  expect(app.texts()).toContain("完成后通知");
-  expect(app.texts()).toContain("团队提醒");
-  expect(app.texts()).toContain("机器人通知");
-  await app.press("id:task-notification-switch-task-oil-channel-webhook");
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  await app.scroll("id:detail-scroll", 900);
+  await app.waitFor("id:task-notification-channels");
+
+  // Every available channel is listed, not only the ones already bound.
+  const texts = app.texts();
+  expect(texts).toContain("完成后通知");
+  expect(texts).toContain("团队提醒");
+  expect(texts).toContain("机器人通知");
+  expect(texts).toContain("Discord Webhook");
+  expect(texts).toContain("Discord Bot");
+  const webhookSwitch = app.accessibility("id:task-notification-switch-channel-webhook");
+  const botSwitch = app.accessibility("id:task-notification-switch-channel-bot");
+  expect(webhookSwitch?.checked).toBe("false");
+  expect(webhookSwitch?.disabled).toBe(false);
+  expect(botSwitch?.checked).toBe("false");
+
+  // Switching a channel on binds it without leaving the settings tab, and
+  // its trigger and target controls expand directly below the row.
+  await app.press("id:task-notification-switch-channel-webhook");
   await app.waitUntil(() => app.texts().includes("已更新完成通知设置"));
   await app.waitUntil(
     () =>
-      app.accessibility("id:task-notification-switch-task-oil-channel-webhook")?.checked === "true",
+      app.accessibility("id:task-notification-switch-channel-webhook")?.checked === "true",
   );
-  await app.press("id:task-notification-switch-task-oil-channel-bot");
-  await app.waitUntil(
-    () =>
-      app.accessibility("id:task-notification-switch-task-oil-channel-bot")?.checked === "true",
-  );
-
-  await app.press("id:task-card-task-oil");
-  await app.waitFor("id:task-detail");
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-settings-sheet");
-  await app.scroll("id:detail-settings-scroll", 900);
-  await app.waitFor("id:task-notification-channels");
-
-  // The sheet no longer carries on/off switches; it tunes the channels
-  // already enabled on the task card.
-  expect(app.shows("id:task-notification-switch-channel-webhook")).toBe(false);
   await app.waitFor("id:task-notification-trigger-channel-webhook-always");
   expect(
     app.accessibility("id:task-notification-trigger-channel-webhook-always")?.selected,
   ).toBe(true);
+
+  await app.press("id:task-notification-switch-channel-bot");
+  await app.waitUntil(
+    () =>
+      app.accessibility("id:task-notification-switch-channel-bot")?.checked === "true",
+  );
 
   // Trigger condition persists immediately.
   await app.press("id:task-notification-trigger-channel-webhook-failed");
@@ -4032,12 +4127,12 @@ test("enables notification channels from the task card and tunes rules in the ta
   await app.type("id:task-notification-target-channel-bot", "555");
   await app.wait(350);
 
-  // Closing and reopening the sheet shows the stored bindings again.
-  await app.press("id:detail-settings-close");
-  await app.waitUntil(() => !app.shows("id:detail-settings-sheet"));
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-settings-sheet");
-  await app.scroll("id:detail-settings-scroll", 900);
+  // Leaving and reopening the settings tab shows the stored bindings again.
+  await app.press("id:detail-tab-runs");
+  await app.waitFor("id:result-card");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  await app.scroll("id:detail-scroll", 900);
   await app.waitFor("id:task-notification-target-channel-webhook");
   expect(app.value("id:task-notification-target-channel-webhook")).toBe("777");
   expect(
@@ -4046,64 +4141,50 @@ test("enables notification channels from the task card and tunes rules in the ta
   expect(app.value("id:task-notification-target-channel-bot")).toBe("555");
 });
 
-test("a channel turned off in Settings cannot be enabled from the task card", async () => {
+test("a channel turned off in Settings cannot be enabled from the task settings tab", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()], {
     channels: [sampleWebhookChannel({ enabled: false }), sampleBotChannel()],
   });
   await app.wait(100);
-  await app.press("id:task-more-task-oil");
-  await app.waitFor("id:task-more-menu-task-oil");
-  await app.waitFor("id:task-notification-popover-task-oil");
-  await app.waitFor("id:task-notification-row-task-oil-channel-webhook");
+  await app.press("id:task-card-task-oil");
+  await app.waitFor("id:task-detail");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  await app.scroll("id:detail-scroll", 900);
+  await app.waitFor("id:task-notification-channel-channel-webhook");
   expect(app.texts()).toContain("Discord Webhook · 已在设置中停用");
   expect(
-    app.accessibility("id:task-notification-switch-task-oil-channel-webhook")?.disabled,
+    app.accessibility("id:task-notification-switch-channel-webhook")?.disabled,
   ).toBe(true);
   expect(
-    app.accessibility("id:task-notification-switch-task-oil-channel-webhook")?.checked,
+    app.accessibility("id:task-notification-switch-channel-webhook")?.checked,
   ).toBe("false");
 
   // A live channel beside it still switches on normally.
-  await app.press("id:task-notification-switch-task-oil-channel-bot");
+  await app.press("id:task-notification-switch-channel-bot");
   await app.waitUntil(() => app.texts().includes("已更新完成通知设置"));
   await app.waitUntil(
     () =>
-      app.accessibility("id:task-notification-switch-task-oil-channel-bot")?.checked === "true",
+      app.accessibility("id:task-notification-switch-channel-bot")?.checked === "true",
   );
 });
 
-test("points to Settings when a task has no notification channels yet", async () => {
+test("points to Settings from the detail settings tab when no notification channels exist", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()]);
   await app.wait(100);
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-settings-sheet");
-  await app.scroll("id:detail-settings-scroll", 900);
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  await app.scroll("id:detail-scroll", 900);
   await app.waitFor("id:task-notifications-empty");
   expect(app.texts()).toContain("还没有可用的通知渠道，先在设置里添加一个。");
 
   await app.press("id:task-notifications-open-settings");
   await app.waitFor("id:settings-view");
-  expect(app.shows("id:detail-settings-sheet")).toBe(false);
+  expect(app.shows("id:task-settings-panel")).toBe(false);
   expect(app.texts()).toContain("通知渠道");
 });
-
-test("opens notification settings from the card overflow menu when no channels exist", async () => {
-  const app = await launch(true, [sampleTask()], [sampleRun()]);
-  await app.wait(100);
-
-  await app.press("id:task-more-task-oil");
-  await app.waitFor("id:task-more-menu-task-oil");
-  await app.waitFor("id:task-notification-empty-task-oil");
-  expect(app.texts()).toContain("还没有可用的通知渠道，先在设置里添加一个。");
-
-  await app.press("id:task-notification-open-settings-task-oil");
-  await app.waitFor("id:settings-view");
-  expect(app.shows("id:task-more-menu-task-oil")).toBe(false);
-  expect(app.texts()).toContain("通知渠道");
-});
-
 
 test("creates, validates, auto-detects, edits and deletes a Telegram Bot channel in Settings", async () => {
   const app = await launch(true, [], [], { channels: [] });
@@ -4215,25 +4296,25 @@ test("creates, validates, auto-detects, edits and deletes a Telegram Bot channel
   await app.waitUntil(() => app.shows("id:notification-empty"));
 });
 
-test("binds a Telegram Bot channel with signed numeric and @channel overrides in the task sheet", async () => {
+test("binds a Telegram Bot channel with signed numeric and @channel overrides in the settings tab", async () => {
   const app = await launch(true, [sampleTask()], [sampleRun()], {
     channels: [sampleTelegramChannel()],
   });
   await app.wait(100);
-  await app.press("id:task-more-task-oil");
-  await app.waitFor("id:task-more-menu-task-oil");
-  await app.waitFor("id:task-notification-popover-task-oil");
-  expect(app.texts()).toContain("Telegram 提醒");
-  expect(app.texts()).toContain("Telegram Bot");
-  await app.press("id:task-notification-switch-task-oil-channel-telegram");
-  await app.waitUntil(() => app.texts().includes("已更新完成通知设置"));
-
   await app.press("id:task-card-task-oil");
   await app.waitFor("id:task-detail");
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-settings-sheet");
-  await app.scroll("id:detail-settings-scroll", 900);
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  await app.scroll("id:detail-scroll", 900);
   await app.waitFor("id:task-notification-channels");
+  expect(app.texts()).toContain("Telegram 提醒");
+  expect(app.texts()).toContain("Telegram Bot");
+  // The unbound channel is shown with its binding switch, off.
+  expect(
+    app.accessibility("id:task-notification-switch-channel-telegram")?.checked,
+  ).toBe("false");
+  await app.press("id:task-notification-switch-channel-telegram");
+  await app.waitUntil(() => app.texts().includes("已更新完成通知设置"));
   await app.waitFor("id:task-notification-target-channel-telegram");
   expect(app.texts()).toContain("Chat ID（可选）");
 
@@ -4253,11 +4334,13 @@ test("binds a Telegram Bot channel with signed numeric and @channel overrides in
   await app.clear("id:task-notification-target-channel-telegram");
   await app.type("id:task-notification-target-channel-telegram", "@team_channel");
   await app.wait(350);
-  await app.press("id:detail-settings-close");
-  await app.waitUntil(() => !app.shows("id:detail-settings-sheet"));
-  await app.press("id:detail-more");
-  await app.waitFor("id:detail-settings-sheet");
-  await app.scroll("id:detail-settings-scroll", 900);
+
+  // Leaving and reopening the settings tab shows the stored override again.
+  await app.press("id:detail-tab-runs");
+  await app.waitFor("id:result-card");
+  await app.press("id:detail-tab-settings");
+  await app.waitFor("id:task-settings-panel");
+  await app.scroll("id:detail-scroll", 900);
   await app.waitFor("id:task-notification-target-channel-telegram");
   expect(app.value("id:task-notification-target-channel-telegram")).toBe("@team_channel");
 });

@@ -61,6 +61,11 @@ export const lastTabBeforeSettings = signal<"tasks" | "create">("tasks");
 /** The task whose detail is open, if any. */
 export const selectedTaskId = signal<string | null>(null);
 
+/** The active tab on an open task detail page: its runs, or its settings. */
+export type DetailTab = "runs" | "settings";
+
+export const detailTab = signal<DetailTab>("runs");
+
 /** A short message at the bottom of the window; `null` when none shows. */
 export const toast = signal<string | null>(null);
 
@@ -345,14 +350,16 @@ export async function refreshTasks(): Promise<void> {
 /* Task actions                                                        */
 /* ------------------------------------------------------------------ */
 
-/** Opens one task's detail page. */
-export function openTaskDetail(taskId: string): void {
+/** Opens one task's detail page, on its runs or its settings tab. */
+export function openTaskDetail(taskId: string, tab: DetailTab = "runs"): void {
+  detailTab.set(tab);
   selectedTaskId.set(taskId);
 }
 
 /** Returns from a task's detail page to the list. */
 export function closeTaskDetail(): void {
   selectedTaskId.set(null);
+  detailTab.set("runs");
 }
 
 /** Asks the detail page to reload its history and focus the newest run. */
@@ -462,21 +469,8 @@ export async function confirmRunTask(): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ */
-/* The centered edit dialog                                            */
+/* Task state                                                          */
 /* ------------------------------------------------------------------ */
-
-/** The routine whose centered edit dialog is open, if any. */
-export const pendingEditTask = signal<TaskItem | null>(null);
-
-/** Opens the centered edit dialog for `task`. */
-export function askEditTask(task: TaskItem): void {
-  pendingEditTask.set(task);
-}
-
-/** Closes the edit dialog without saving anything. */
-export function cancelEditTask(): void {
-  pendingEditTask.set(null);
-}
 
 /** The title a toast names, with the stored task as the fallback. */
 function taskTitle(taskId: string): string {
